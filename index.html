@@ -1581,12 +1581,15 @@ window.NOVA.config = {
 
 </script>
 <script>
-/* NOVA AI — turns a short script into an animated captioned video, right on the device. */
+/* NOVA AI — turns a short scene script into an animated video (backgrounds, emoji characters, effects, captions), right on the device.
+   Script: first line = title. Each next line = one scene: caption text plus optional tags
+   {bg:space} {chars:☀️🌍} {fx:explode} {sec:3}  */
 (function () {
   "use strict";
   const N = window.NOVA;
-  function pickMime() {
-    const list = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  function pickMime(withAudio) {
+    const list = (withAudio ? ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus"] : [])
+      .concat(["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"]);
     for (const m of list) if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m;
     return "";
   }
@@ -1597,22 +1600,274 @@ window.NOVA.config = {
     if (line) lines.push(line);
     return lines;
   }
+  // tiny seeded random so every frame of a scene matches
+  function rng(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+  const EMOJI_RE = /\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic}|\p{Emoji_Modifier})*/gu;
+  const BGS = ["park", "space", "sun", "ocean", "city", "fire", "forest", "sky", "night", "purple", "red", "dark", "earth", "desert", "snow"];
+  const FXS = ["wave", "explode", "shake", "zoom", "flash", "rain", "snow", "fire", "spin", "fall", "bounce", "walk", "glitch", "none"];
+  const HOODIES = { red: "#e11d48", blue: "#2563eb", green: "#16a34a", purple: "#9333ea", orange: "#f97316", yellow: "#eab308", pink: "#ec4899", teal: "#0d9488", gray: "#6b7280", grey: "#6b7280", white: "#e5e7eb", black: "#1f2937" };
+  const HOODIE_LIST = ["#e11d48", "#2563eb", "#16a34a", "#9333ea", "#f97316"];
+  function guessBg(t) {
+    t = t.toLowerCase();
+    if (/park|grass|outside|walk|path/.test(t)) return "park";
+    if (/space|planet|star|galaxy|orbit|moon|astronaut|universe|asteroid/.test(t)) return "space";
+    if (/\bsun\b|solar|hot|heat/.test(t)) return "sun";
+    if (/ocean|sea|water|wave|fish|shark|beach/.test(t)) return "ocean";
+    if (/city|street|building|car|traffic|people/.test(t)) return "city";
+    if (/fire|burn|lava|volcano|explo/.test(t)) return "fire";
+    if (/forest|tree|jungle|animal/.test(t)) return "forest";
+    if (/night|dark|sleep/.test(t)) return "night";
+    if (/snow|ice|cold|freez/.test(t)) return "snow";
+    if (/desert|sand/.test(t)) return "desert";
+    if (/earth|world/.test(t)) return "earth";
+    return "";
+  }
+  function parseScene(raw, idx) {
+    const sc = { bg: "", fx: "", chars: [], sec: 0, t: "", stick: [], wave: false };
+    let s = raw.replace(/\{\s*wav(?:e|ing)\s*\}|\[\s*wav(?:e|ing)\s*\]/gi, () => { sc.wave = true; return " "; });
+    s = s.replace(/\{\s*(\w+)\s*:\s*([^}]*)\}|\[\s*(\w+)\s*:\s*([^\]]*)\]/g, (_, k1, v1, k2, v2) => {
+      const k = (k1 || k2).toLowerCase(), v = (v1 != null ? v1 : v2).trim();
+      if (k === "stick" || k === "people" || k === "guys" || k === "stickman" || k === "stickmen") {
+        const cols = v.toLowerCase().split(/[\s,]+/).filter((c) => HOODIES[c]);
+        const n = cols.length || Math.max(1, Math.min(4, parseInt(v, 10) || 1));
+        sc.stick = Array.from({ length: n }, (_, j) => HOODIES[cols[j]] || HOODIE_LIST[(idx + j) % HOODIE_LIST.length]);
+        if (/wav/i.test(v)) sc.wave = true;
+        return " ";
+      }
+      if ((k === "act" || k === "action" || k === "fx") && /wav/i.test(v)) { sc.wave = true; if (k !== "fx") return " "; }
+      if (k === "bg" || k === "background") sc.bg = v.toLowerCase().split(/[\s,]/)[0];
+      else if (k === "fx" || k === "effect") sc.fx = v.toLowerCase().split(/[\s,]/)[0];
+      else if (k === "chars" || k === "char" || k === "characters" || k === "emoji") sc.chars = (v.match(EMOJI_RE) || []).slice(0, 3);
+      else if (k === "sec" || k === "time") sc.sec = Math.max(1.5, Math.min(6, parseFloat(v) || 0));
+      return " ";
+    }).replace(/\s+/g, " ").trim();
+    if (!sc.chars.length) {
+      // emojis at the start of a caption become the scene's characters
+      const lead = s.match(/^((?:\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*)+)/u);
+      if (lead) { sc.chars = (lead[1].match(EMOJI_RE) || []).slice(0, 3); s = s.slice(lead[0].length).trim(); }
+    }
+    if (BGS.indexOf(sc.bg) < 0) sc.bg = guessBg(s) || (sc.stick.length ? "park" : "");
+    if (sc.fx === "wave") { sc.wave = true; sc.fx = ""; }
+    if (FXS.indexOf(sc.fx) < 0) sc.fx = /explo|blow|boom|destroy/i.test(s) ? "explode" : "";
+    sc.t = s; sc.seed = 1234 + idx * 977;
+    return sc;
+  }
+
+  /* ---------- backgrounds ---------- */
+  function drawBg(ctx, W, H, sc, t, i) {
+    const R = rng(sc.seed);
+    const grad = (a, b) => { const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, a); g.addColorStop(1, b); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); };
+    const stars = (n, drift) => { for (let k = 0; k < n; k++) { const x = (R() * W + t * drift * (0.3 + R())) % W, y = R() * H, r = R() * 2.4 + 0.4, tw = 0.5 + 0.5 * Math.sin(t * (1 + R() * 3) + k); ctx.globalAlpha = 0.35 + 0.65 * tw; ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); } ctx.globalAlpha = 1; };
+    const glow = (x, y, r, c) => { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, c); g.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); };
+    switch (sc.bg) {
+      case "park": {
+        grad("#5aa9f0", "#cfe8ff");
+        ctx.fillStyle = "#fff6c2"; ctx.beginPath(); ctx.arc(W * 0.8, H * 0.13, 70, 0, 7); ctx.fill(); glow(W * 0.8, H * 0.13, 260, "rgba(255,240,170,.45)");
+        for (let k = 0; k < 3; k++) { const x = ((k * 300 + t * 18) % (W + 300)) - 150, y = H * (0.08 + k * 0.07); ctx.fillStyle = "rgba(255,255,255,.9)"; [[0, 0, 46], [40, 8, 38], [-40, 10, 34]].forEach((c) => { ctx.beginPath(); ctx.arc(x + c[0], y + c[1], c[2], 0, 7); ctx.fill(); }); }
+        const hz = H * 0.52;
+        for (let k = 0; k < 16; k++) { const bw = 40 + R() * 60, bx = k * (W / 15) - 20, bh = 60 + R() * 170; ctx.fillStyle = "rgba(120,150,190,.55)"; ctx.fillRect(bx, hz - bh, bw, bh); }
+        const gg = ctx.createLinearGradient(0, hz, 0, H); gg.addColorStop(0, "#5fbf4a"); gg.addColorStop(1, "#2f8a2c"); ctx.fillStyle = gg; ctx.fillRect(0, hz, W, H - hz);
+        ctx.fillStyle = "#d9c79a"; ctx.beginPath(); ctx.moveTo(W * 0.46, hz); ctx.lineTo(W * 0.54, hz); ctx.lineTo(W * 0.95, H); ctx.lineTo(W * 0.05, H); ctx.fill();
+        for (let k = 0; k < 6; k++) { const side = k % 2 ? 1 : -1, d = (k >> 1) / 3, x = W / 2 + side * (W * 0.16 + d * W * 0.3), y = hz + 30 + d * H * 0.28, sc2 = 0.5 + d * 0.9, sw = Math.sin(t * 1.6 + k) * 0.04;
+          ctx.save(); ctx.translate(x, y); ctx.scale(sc2, sc2); ctx.fillStyle = "#6b3f1d"; ctx.fillRect(-12, -120, 24, 120); ctx.rotate(sw); ctx.fillStyle = k % 3 ? "#2f9e44" : "#37b24d";
+          [[0, -190, 90], [-60, -150, 65], [60, -150, 65], [0, -250, 60]].forEach((c) => { ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, 7); ctx.fill(); }); ctx.restore(); }
+        ctx.strokeStyle = "#1f2937"; ctx.lineWidth = 4; for (let k = 0; k < 4; k++) { const bx = ((k * 220 + t * (60 + k * 15)) % (W + 200)) - 100, by = H * (0.2 + 0.05 * k) + Math.sin(t * 2 + k) * 10, f = Math.sin(t * 10 + k) * 10; ctx.beginPath(); ctx.moveTo(bx - 18, by - f); ctx.lineTo(bx, by); ctx.lineTo(bx + 18, by - f); ctx.stroke(); }
+        for (let k = 0; k < 40; k++) { const x = (R() * W + t * 25 + Math.sin(t + k) * 20) % W, y = (R() * H + t * 18) % H; ctx.fillStyle = "rgba(255,255,220,.7)"; ctx.beginPath(); ctx.arc(x, y, 2 + R() * 2, 0, 7); ctx.fill(); }
+        break;
+      }
+      case "space":
+        grad("#02010a", "#0d0626"); glow(W * 0.25, H * 0.3, 520, "rgba(147,51,234,.28)"); glow(W * 0.8, H * 0.75, 480, "rgba(59,130,246,.22)"); stars(220, 8); break;
+      case "earth":
+        grad("#02010a", "#06122a"); stars(160, 5);
+        { const x = W / 2, y = H * 1.05, r = W * 0.9; const g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.4, r * 0.1, x, y, r); g.addColorStop(0, "#4fa3ff"); g.addColorStop(0.7, "#1d4ed8"); g.addColorStop(1, "#0b1a4a"); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.strokeStyle = "rgba(147,197,253,.6)"; ctx.lineWidth = 10; ctx.stroke(); }
+        break;
+      case "sun":
+        grad("#1a0500", "#4a1200"); { const p = 1 + 0.04 * Math.sin(t * 3); glow(W / 2, H * 0.32, 640 * p, "rgba(255,170,0,.65)"); ctx.fillStyle = "#ffd34d"; ctx.beginPath(); ctx.arc(W / 2, H * 0.32, 150 * p, 0, 7); ctx.fill(); } break;
+      case "ocean":
+        grad("#032b4a", "#011221");
+        for (let k = 0; k < 7; k++) { ctx.fillStyle = "rgba(56,189,248," + (0.06 + k * 0.03) + ")"; ctx.beginPath(); const yb = H * (0.45 + k * 0.08); ctx.moveTo(0, H); for (let x = 0; x <= W; x += 20) ctx.lineTo(x, yb + 18 * Math.sin(x / 70 + t * (1.2 + k * 0.2) + k)); ctx.lineTo(W, H); ctx.fill(); }
+        break;
+      case "city":
+        grad("#0b0620", "#2a0f4a"); stars(60, 0);
+        for (let k = 0; k < 14; k++) { const bw = 50 + R() * 70, bx = (k / 14) * W - 10 + R() * 20, bh = H * (0.2 + R() * 0.35), by = H - bh; ctx.fillStyle = "#08040f"; ctx.fillRect(bx, by, bw, bh); for (let wy = by + 14; wy < H - 20; wy += 34) for (let wx = bx + 8; wx < bx + bw - 12; wx += 20) if (R() > 0.45) { ctx.fillStyle = "rgba(250,204,21," + (0.5 + 0.5 * Math.sin(t + wx + wy)) * 0.8 + ")"; ctx.fillRect(wx, wy, 9, 14); } }
+        break;
+      case "fire": case "red":
+        grad("#2a0000", "#7a1400"); glow(W / 2, H * 1.0, 900, "rgba(255,90,0,.55)");
+        for (let k = 0; k < 70; k++) { const x = R() * W, sp = 120 + R() * 220, y = H - ((t * sp + R() * H) % H), r = 3 + R() * 7; ctx.fillStyle = "rgba(255," + (120 + R() * 120 | 0) + ",0," + (y / H) + ")"; ctx.beginPath(); ctx.arc(x + 10 * Math.sin(t * 3 + k), y, r, 0, 7); ctx.fill(); }
+        break;
+      case "forest":
+        grad("#03140a", "#0b3b1d");
+        for (let k = 0; k < 18; k++) { const x = R() * W, h = 220 + R() * 380, y = H - R() * 200; ctx.fillStyle = "rgba(4," + (40 + R() * 60 | 0) + ",20,.95)"; ctx.beginPath(); ctx.moveTo(x, y - h); ctx.lineTo(x - h * 0.28, y); ctx.lineTo(x + h * 0.28, y); ctx.fill(); }
+        break;
+      case "sky":
+        grad("#3b82f6", "#bfdbfe");
+        for (let k = 0; k < 6; k++) { const x = ((R() * W + t * 30 * (0.5 + R())) % (W + 300)) - 150, y = R() * H * 0.6; ctx.fillStyle = "rgba(255,255,255,.85)"; [[0, 0, 60], [50, 10, 50], [-50, 12, 45], [20, -25, 45]].forEach((c) => { ctx.beginPath(); ctx.arc(x + c[0], y + c[1], c[2], 0, 7); ctx.fill(); }); }
+        break;
+      case "night":
+        grad("#020617", "#172554"); stars(160, 0); ctx.fillStyle = "#f1f5f9"; ctx.beginPath(); ctx.arc(W * 0.75, H * 0.16, 70, 0, 7); ctx.fill(); ctx.fillStyle = "#020617"; ctx.beginPath(); ctx.arc(W * 0.72, H * 0.15, 62, 0, 7); ctx.fill(); break;
+      case "snow":
+        grad("#1e293b", "#94a3b8"); break;
+      case "desert":
+        grad("#f59e0b", "#7c2d12"); glow(W * 0.7, H * 0.2, 400, "rgba(255,240,180,.6)"); ctx.fillStyle = "#b45309"; ctx.beginPath(); ctx.moveTo(0, H); for (let x = 0; x <= W; x += 20) ctx.lineTo(x, H * 0.72 + 40 * Math.sin(x / 140)); ctx.lineTo(W, H); ctx.fill(); break;
+      case "dark":
+        grad("#000", "#0a0a0a"); break;
+      default: {
+        const hue = [270, 290, 250, 310, 230, 280][i % 6];
+        const g = ctx.createLinearGradient(0, 0, W, H); g.addColorStop(0, "hsl(" + hue + ",70%,8%)"); g.addColorStop(1, "hsl(" + (hue + 30) + ",75%,28%)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+        glow(W * (0.5 + 0.35 * Math.sin(t * 0.7)), H * (0.35 + 0.15 * Math.cos(t * 0.5)), 700, "rgba(216,180,254,.35)");
+      }
+    }
+  }
+
+  /* ---------- weather-ish overlays ---------- */
+  function drawOverlay(ctx, W, H, sc, local) {
+    const R = rng(sc.seed + 7);
+    if (sc.fx === "rain") { ctx.strokeStyle = "rgba(186,230,253,.6)"; ctx.lineWidth = 3; for (let k = 0; k < 120; k++) { const x = R() * W, y = (R() * H + local * 1400) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 8, y + 34); ctx.stroke(); } }
+    if (sc.fx === "snow" || sc.bg === "snow") { ctx.fillStyle = "rgba(255,255,255,.9)"; for (let k = 0; k < 110; k++) { const x = (R() * W + 30 * Math.sin(local + k)) % W, y = (R() * H + local * (60 + R() * 90)) % H; ctx.beginPath(); ctx.arc(x, y, 2 + R() * 5, 0, 7); ctx.fill(); } }
+  }
+
+  /* ---------- characters ---------- */
+  function drawChars(ctx, W, H, sc, local, per, cy) {
+    const n = sc.chars.length; if (!n) return;
+    const size = n === 1 ? 300 : n === 2 ? 230 : 180;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = size + "px 'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif";
+    sc.chars.forEach((ch, k) => {
+      let x = W * ((k + 1) / (n + 1)), y = cy, rot = 0, s = 1, a = 1;
+      const enter = Math.min(1, local / 0.45), e = 1 - Math.pow(1 - enter, 3);
+      const fx = sc.fx;
+      if (fx === "fall") y = -200 + (cy + 200) * Math.min(1, local / 0.6) + (local > 0.6 ? Math.abs(Math.sin((local - 0.6) * 8)) * -40 * Math.max(0, 1 - (local - 0.6) * 1.5) : 0);
+      else if (fx === "walk") { x = -200 + (W + 400) * ((local / per + k * 0.15) % 1); y += Math.abs(Math.sin(local * 9 + k)) * -30; rot = Math.sin(local * 9 + k) * 0.08; }
+      else { x = x + (k % 2 ? 1 : -1) * (1 - e) * W * 0.7; y += Math.sin(local * 3 + k * 1.7) * 18; rot = Math.sin(local * 2 + k) * 0.06; }
+      if (fx === "bounce") y -= Math.abs(Math.sin(local * 5 + k)) * 90;
+      if (fx === "spin") rot = local * 4 * (k % 2 ? -1 : 1);
+      if (fx === "zoom") s = 1 + local * 0.18;
+      if (fx === "explode") {
+        const bt = 0.9; // boom time
+        if (local < bt) { s = 1 + (local / bt) * 0.25 + Math.sin(local * 40) * 0.03 * (local / bt); }
+        else { a = Math.max(0, 1 - (local - bt) * 3); s = 1.25 + (local - bt) * 2; }
+      }
+      if (a <= 0) return;
+      ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s, s);
+      ctx.shadowColor = "rgba(0,0,0,.6)"; ctx.shadowBlur = 30; ctx.shadowOffsetY = 18;
+      ctx.fillText(ch, 0, 0); ctx.restore();
+    });
+  }
+
+  /* ---------- stickman characters (round black head, white rim, hoodie, dark pants, white shoes) ---------- */
+  function drawStickmen(ctx, W, H, sc, t, local) {
+    const n = sc.stick.length; if (!n) return;
+    const feet = H * 0.8, hgt = n > 2 ? 300 : 400;
+    sc.stick.forEach((col, k) => {
+      const x = n === 1 ? W / 2 : W * (0.5 + (k - (n - 1) / 2) * (n > 2 ? 0.29 : 0.32));
+      const u = hgt / 400, br = 1 + 0.018 * Math.sin(t * 2.6 + k);
+      const enter = Math.min(1, local / 0.3), pop = 0.6 + 0.4 * (1 - Math.pow(1 - enter, 3));
+      ctx.save(); ctx.translate(x, feet); ctx.scale(u * pop, u * pop);
+      ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.beginPath(); ctx.ellipse(0, 4, 70, 14, 0, 0, 7); ctx.fill();
+      // legs + shoes
+      ctx.fillStyle = "#1f2433"; ctx.fillRect(-32, -150, 26, 140); ctx.fillRect(6, -150, 26, 140);
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(-22, -6, 26, 12, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(22, -6, 26, 12, 0, 0, 7); ctx.fill();
+      // torso (breathing)
+      ctx.save(); ctx.translate(0, -150); ctx.scale(1, br);
+      ctx.fillStyle = col; roundRect(ctx, -48, -150, 96, 160, 30); ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,.18)"; roundRect(ctx, -26, -60, 52, 30, 10); ctx.fill();
+      // arms
+      const arm = (side, ang1, ang2) => { ctx.save(); ctx.translate(side * 44, -130); ctx.rotate(ang1); ctx.strokeStyle = col; ctx.lineCap = "round"; ctx.lineWidth = 26; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 62); ctx.stroke(); ctx.translate(0, 62); ctx.rotate(ang2); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 56); ctx.stroke(); ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(0, 62, 15, 0, 7); ctx.fill(); ctx.restore(); };
+      arm(-1, 0.12, -0.05);
+      if (sc.wave) arm(1, -2.5, 0.35 + 0.55 * Math.sin(t * 9 + k)); else arm(1, -0.12, 0.05);
+      // hood + head
+      ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, -178, 62, Math.PI * 0.95, Math.PI * 2.05); ctx.fill();
+      ctx.fillStyle = "#0b0b0f"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(0, -195, 52, 0, 7); ctx.fill(); ctx.stroke();
+      const blink = (t * 0.7 + k * 0.37) % 3 < 0.08 ? 0.15 : 1;
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(-17, -200, 7, 10 * blink, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(17, -200, 7, 10 * blink, 0, 0, 7); ctx.fill();
+      ctx.restore();
+      ctx.restore();
+    });
+  }
+  function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  function drawCracks(ctx, W, H, local, seed) {
+    const R = rng(seed), g = Math.min(1, Math.max(0, (local - 0.5) / 1.6));
+    if (g <= 0) return;
+    ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 4; ctx.shadowColor = "#a855f7"; ctx.shadowBlur = 12;
+    for (let k = 0; k < 7; k++) {
+      let x = W / 2 + (R() - 0.5) * 80, y = H * 0.42 + (R() - 0.5) * 80, a = R() * Math.PI * 2;
+      ctx.beginPath(); ctx.moveTo(x, y);
+      const steps = Math.ceil(10 * g);
+      for (let j = 0; j < steps; j++) { a += (R() - 0.5) * 0.9; x += Math.cos(a) * 45; y += Math.sin(a) * 45; ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  /* ---------- sound (boom, whoosh, music bed) — Web Audio, recorded into the video ---------- */
+  function noiseBuf(ac) { const b = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; }
+  function scheduleSound(ac, out, scenes, total) {
+    const t0 = ac.currentTime + 0.05, nb = noiseBuf(ac);
+    const master = ac.createGain(); master.gain.setValueAtTime(0.9, t0); master.gain.setValueAtTime(0.9, t0 + total - 1.2); master.gain.linearRampToValueAtTime(0, t0 + total); master.connect(out);
+    const comp = ac.createDynamicsCompressor(); comp.connect(master);
+    // music bed: soft pad, chord changes each scene
+    const chords = [[220, 277.2, 329.6], [196, 246.9, 293.7], [174.6, 220, 261.6], [196, 246.9, 329.6]];
+    const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 900; const bed = ac.createGain(); bed.gain.value = 0.05; lp.connect(bed); bed.connect(comp);
+    const oscs = [0, 1, 2].map(() => { const o = ac.createOscillator(); o.type = "triangle"; o.connect(lp); o.start(t0); o.stop(t0 + total + 0.1); return o; });
+    scenes.forEach((s, i) => { const c = chords[i % chords.length]; oscs.forEach((o, j) => o.frequency.setValueAtTime(c[j], t0 + s.start)); });
+    // pulse
+    for (let b = 0; b < total; b += 0.5) { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.setValueAtTime(110, t0 + b); o.frequency.exponentialRampToValueAtTime(45, t0 + b + 0.12); g.gain.setValueAtTime(0.18, t0 + b); g.gain.exponentialRampToValueAtTime(0.001, t0 + b + 0.15); o.connect(g); g.connect(comp); o.start(t0 + b); o.stop(t0 + b + 0.2); }
+    const whoosh = (at) => { const s = ac.createBufferSource(); s.buffer = nb; const f = ac.createBiquadFilter(); f.type = "bandpass"; f.Q.value = 1.2; f.frequency.setValueAtTime(300, at); f.frequency.exponentialRampToValueAtTime(3500, at + 0.35); const g = ac.createGain(); g.gain.setValueAtTime(0.001, at); g.gain.linearRampToValueAtTime(0.45, at + 0.15); g.gain.exponentialRampToValueAtTime(0.001, at + 0.4); s.connect(f); f.connect(g); g.connect(comp); s.start(at); s.stop(at + 0.45); };
+    const boom = (at, big) => { const s = ac.createBufferSource(); s.buffer = nb; const f = ac.createBiquadFilter(); f.type = "lowpass"; f.frequency.setValueAtTime(900, at); f.frequency.exponentialRampToValueAtTime(60, at + 1.4); const g = ac.createGain(); g.gain.setValueAtTime(big ? 1 : 0.6, at); g.gain.exponentialRampToValueAtTime(0.001, at + (big ? 1.8 : 0.6)); s.connect(f); f.connect(g); g.connect(comp); s.start(at); s.stop(at + 2);
+      const o = ac.createOscillator(), og = ac.createGain(); o.frequency.setValueAtTime(big ? 70 : 120, at); o.frequency.exponentialRampToValueAtTime(28, at + 1); og.gain.setValueAtTime(big ? 0.9 : 0.5, at); og.gain.exponentialRampToValueAtTime(0.001, at + (big ? 1.3 : 0.4)); o.connect(og); og.connect(comp); o.start(at); o.stop(at + 1.4); };
+    boom(t0 + 0.1, false); // title slam
+    scenes.forEach((s, i) => { if (i) whoosh(t0 + s.start - 0.12); if (s.fx === "explode") boom(t0 + s.start + 0.9, true); if (s.fx === "flash" || s.fx === "shake") boom(t0 + s.start + 0.05, false); });
+  }
+  // unlock audio on the first tap (phones only allow sound after a tap)
+  ["pointerdown", "keydown"].forEach((ev) => document.addEventListener(ev, function unlock() {
+    try { if (!N.audioCtx) N.audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (N.audioCtx.state === "suspended") N.audioCtx.resume(); } catch (e) {}
+  }, { passive: true }));
+
+  /* ---------- effects ---------- */
+  function drawExplosion(ctx, W, H, sc, local, cy) {
+    const bt = 0.9; if (local < bt) return;
+    const d = local - bt, R = rng(sc.seed + 99);
+    // flash
+    if (d < 0.35) { ctx.fillStyle = "rgba(255,255,240," + (1 - d / 0.35) + ")"; ctx.fillRect(0, 0, W, H); }
+    // fireball
+    const fr = 60 + d * 900, fg = ctx.createRadialGradient(W / 2, cy, 0, W / 2, cy, fr);
+    fg.addColorStop(0, "rgba(255,255,220," + Math.max(0, 0.95 - d * 0.6) + ")"); fg.addColorStop(0.3, "rgba(255,170,0," + Math.max(0, 0.85 - d * 0.5) + ")"); fg.addColorStop(0.7, "rgba(220,40,0," + Math.max(0, 0.6 - d * 0.35) + ")"); fg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = fg; ctx.fillRect(0, 0, W, H);
+    // shockwave ring
+    ctx.strokeStyle = "rgba(255,230,200," + Math.max(0, 0.9 - d * 0.7) + ")"; ctx.lineWidth = 14 * Math.max(0.2, 1 - d * 0.5);
+    ctx.beginPath(); ctx.arc(W / 2, cy, d * 1100, 0, 7); ctx.stroke();
+    // debris
+    for (let k = 0; k < 160; k++) {
+      const ang = R() * Math.PI * 2, sp = 300 + R() * 900, x = W / 2 + Math.cos(ang) * sp * d, y = cy + Math.sin(ang) * sp * d + 200 * d * d, r = (2 + R() * 7) * Math.max(0.2, 1 - d * 0.4);
+      ctx.fillStyle = R() > 0.5 ? "rgba(255,200,60," + Math.max(0, 1 - d * 0.5) + ")" : "rgba(255,90,20," + Math.max(0, 1 - d * 0.5) + ")";
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    }
+  }
+
   N.makeVideo = function (script) {
     return new Promise((resolve, reject) => {
-      const mime = pickMime();
+      let ac = N.audioCtx;
+      try { if (!ac) ac = N.audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === "suspended") ac.resume(); } catch (e) { ac = null; }
+      const withAudio = !!(ac && ac.state === "running" && ac.createMediaStreamDestination);
+      const mime = pickMime(withAudio);
       const cv = document.createElement("canvas");
       if (!mime || !cv.captureStream) { reject(new Error("This browser can't record video. Try Chrome or Safari.")); return; }
       const W = 720, H = 1280;
       cv.width = W; cv.height = H;
       const ctx = cv.getContext("2d");
-      const lines = script.split("\n").map((l) => l.replace(/^[-*\d.)\s]+/, "").trim()).filter(Boolean).slice(0, 12);
+      const lines = script.split("\n").map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).filter(Boolean).slice(0, 17);
       if (!lines.length) { reject(new Error("The video script was empty.")); return; }
-      const title = lines.shift();
-      const scenes = [{ t: title, big: true }].concat(lines.map((t) => ({ t })));
-      const per = 2.6, total = scenes.length * per + 0.6;
-      const hues = [270, 290, 250, 310, 230, 280];
-      const stream = cv.captureStream(30);
-      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4000000 });
+      const scenes = lines.map(parseScene);
+      scenes[0].big = true;
+      if (!scenes[0].bg) scenes[0].bg = (scenes.find((s) => s.bg) || {}).bg || "";
+      // keep a background going until a scene changes it
+      for (let k = 1; k < scenes.length; k++) if (!scenes[k].bg) scenes[k].bg = scenes[k - 1].bg;
+      let acc = 0;
+      scenes.forEach((s) => { s.per = s.sec || (s.fx === "explode" ? 3.6 : 3); s.start = acc; acc += s.per; });
+      const total = acc + 0.4;
+      let stream = cv.captureStream(30), dest = null;
+      if (withAudio && /mp4a|opus/.test(mime)) { dest = ac.createMediaStreamDestination(); stream = new MediaStream(stream.getVideoTracks().concat(dest.stream.getAudioTracks())); }
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5000000, audioBitsPerSecond: 128000 });
       const chunks = [];
       rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
       rec.onstop = () => {
@@ -1623,41 +1878,64 @@ window.NOVA.config = {
       const t0 = performance.now();
       function frame() {
         const t = (performance.now() - t0) / 1000;
-        const i = Math.min(scenes.length - 1, Math.floor(t / per));
-        const local = t - i * per;
-        const hue = hues[i % hues.length];
-        const g = ctx.createLinearGradient(0, 0, W, H);
-        g.addColorStop(0, "hsl(" + hue + ",70%,8%)");
-        g.addColorStop(1, "hsl(" + (hue + 30) + ",75%,28%)");
-        ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-        const lx = W * (0.5 + 0.35 * Math.sin(t * 0.7)), ly = H * (0.35 + 0.15 * Math.cos(t * 0.5));
-        const rg = ctx.createRadialGradient(lx, ly, 0, lx, ly, 700);
-        rg.addColorStop(0, "rgba(216,180,254,.35)"); rg.addColorStop(1, "rgba(0,0,0,0)");
-        ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
-        const sc = scenes[i];
-        const pop = Math.min(1, local / 0.35), fade = Math.min(1, (per - local) / 0.3);
-        const s = 0.85 + 0.15 * (1 - Math.pow(1 - pop, 3));
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, Math.min(pop, i === scenes.length - 1 ? 1 : fade));
-        ctx.translate(W / 2, H / 2); ctx.scale(s, s);
-        const size = sc.big ? 92 : 70;
-        ctx.font = "800 " + size + "px Inter, system-ui, sans-serif";
-        ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        const ls = wrap(ctx, sc.t, W * 0.82), lh = size * 1.18;
-        ls.forEach((l, k) => {
-          const y = (k - (ls.length - 1) / 2) * lh;
-          ctx.lineWidth = size * 0.16; ctx.lineJoin = "round"; ctx.strokeStyle = "rgba(0,0,0,.85)"; ctx.strokeText(l, 0, y);
-          ctx.shadowColor = "#a855f7"; ctx.shadowBlur = sc.big ? 40 : 18;
-          ctx.fillStyle = sc.big ? "#ffffff" : (i % 2 ? "#facc15" : "#ffffff"); ctx.fillText(l, 0, y);
-          ctx.shadowBlur = 0;
-        });
+        let i = 0; while (i < scenes.length - 1 && t >= scenes[i + 1].start) i++;
+        const sc = scenes[i], per = sc.per, local = t - sc.start;
+        const hasChars = sc.chars.length > 0 || sc.stick.length > 0;
+        const cy = sc.stick.length ? H * 0.3 : hasChars ? H * 0.42 : H / 2;
+        // camera shake
+        let sx = 4 * Math.sin(t * 13.1) + 2 * Math.sin(t * 29.7), sy = 4 * Math.cos(t * 11.3) + 2 * Math.sin(t * 23.9);
+        const kick = local < 0.4 && i > 0 ? 18 * Math.exp(-local * 9) : 0; sx += kick * Math.sin(t * 70); sy += kick * Math.cos(t * 63);
+        const shakeAmt = sc.fx === "shake" ? 14 : sc.fx === "explode" && local > 0.9 ? Math.max(0, 34 * (1 - (local - 0.9) / 1.2)) : sc.fx === "explode" && local > 0.5 ? (local - 0.5) * 20 : 0;
+        if (shakeAmt) { sx = (Math.random() - 0.5) * shakeAmt * 2; sy = (Math.random() - 0.5) * shakeAmt * 2; }
+        ctx.save(); ctx.translate(sx, sy);
+        { const punch = i === 0 && local < 0.45 ? 1.25 - 0.25 * (local / 0.45) : 1, z = (1.05 + 0.025 * Math.sin(t * 0.6)) * punch; ctx.translate(W / 2, H / 2); ctx.rotate(0.008 * Math.sin(t * 0.8)); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
+        if (sc.fx === "zoom") { const z = 1 + local * 0.04; ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
+        drawBg(ctx, W, H, sc, t, i);
+        drawOverlay(ctx, W, H, sc, local);
+        if (sc.fx === "fire") { const R = rng(sc.seed + 3); for (let k = 0; k < 80; k++) { const x = W / 2 + (R() - 0.5) * W * 0.8, sp = 200 + R() * 300, y = H - ((local * sp + R() * H) % (H * 0.7)); ctx.fillStyle = "rgba(255," + (100 + R() * 140 | 0) + ",0,.7)"; ctx.beginPath(); ctx.arc(x, y, 4 + R() * 8, 0, 7); ctx.fill(); } }
+        drawStickmen(ctx, W, H, sc, t, local);
+        drawChars(ctx, W, H, sc, local, per, cy);
+        if (i === 0 && !sc.stick.length) drawCracks(ctx, W, H, local, sc.seed);
+        if (sc.fx === "explode") drawExplosion(ctx, W, H, sc, local, cy);
         ctx.restore();
-        ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = "600 26px Inter, system-ui, sans-serif"; ctx.textAlign = "center";
-        ctx.fillText("made with NOVA AI", W / 2, H - 70);
+        if (i > 0 && local < 0.15 && (i === 1 || sc.fx === "flash")) { ctx.fillStyle = "rgba(255,255,255," + (1 - local / 0.15) + ")"; ctx.fillRect(0, 0, W, H); }
+        if (sc.fx === "flash" && local < 0.4) { ctx.fillStyle = "rgba(255,255,255," + (1 - local / 0.4) + ")"; ctx.fillRect(0, 0, W, H); }
+        if (sc.fx === "glitch") { for (let k = 0; k < 6; k++) { const y = Math.random() * H, h = 10 + Math.random() * 40; ctx.drawImage(cv, 0, y, W, h, (Math.random() - 0.5) * 60, y, W, h); } }
+        // caption: title slams in; other scenes get bottom captions with the active word in yellow
+        if (sc.t) {
+          const fade = i === scenes.length - 1 ? 1 : Math.min(1, (per - local) / 0.25);
+          ctx.save(); ctx.globalAlpha = Math.max(0, fade);
+          ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+          if (sc.big) {
+            const p = Math.min(1, local / 0.3), s2 = p < 1 ? 2.2 - 1.2 * p : 1 + 0.04 * Math.sin((local - 0.3) * 18) * Math.exp(-(local - 0.3) * 4);
+            const size = 90;
+            ctx.translate(W / 2, sc.stick.length ? H * 0.17 : hasChars ? H * 0.72 : H * 0.42); ctx.scale(s2, s2);
+            ctx.font = "900 " + size + "px Inter, system-ui, sans-serif";
+            const ls = wrap(ctx, sc.t.toUpperCase(), W * 0.86), lh = size * 1.12;
+            ls.forEach((l, k) => { const y = (k - (ls.length - 1) / 2) * lh; ctx.lineWidth = 18; ctx.strokeStyle = "#000"; ctx.strokeText(l, 0, y); ctx.shadowColor = "#a855f7"; ctx.shadowBlur = 36; ctx.fillStyle = k % 2 ? "#facc15" : "#fff"; ctx.fillText(l, 0, y); ctx.shadowBlur = 0; });
+          } else {
+            const size = 60; ctx.font = "900 " + size + "px Inter, system-ui, sans-serif";
+            const words = sc.t.split(/\s+/), active = Math.min(words.length - 1, Math.floor(Math.max(0, local - 0.1) / Math.max(0.3, (per - 0.4) / words.length)));
+            // lay words into up to 2 lines
+            const lines = [[]]; let lw = 0; const sp = ctx.measureText(" ").width * 1.5;
+            words.forEach((w, k) => { const ww = ctx.measureText(w).width; if (lines[lines.length - 1].length && lw + sp + ww > W * 0.88) { lines.push([]); lw = 0; } lines[lines.length - 1].push(k); lw += (lw ? sp : 0) + ww; });
+            const pop = Math.min(1, local / 0.2); ctx.translate(W / 2, H * 0.875); ctx.scale(0.9 + 0.1 * pop, 0.9 + 0.1 * pop);
+            ctx.textAlign = "left";
+            lines.forEach((ln, r) => {
+              const wsz = ln.map((k) => ctx.measureText(words[k]).width), tw = wsz.reduce((a, b) => a + b, 0) + sp * (ln.length - 1);
+              let x = -tw / 2; const y = (r - (lines.length - 1) / 2) * size * 1.15;
+              ln.forEach((k, j) => { ctx.lineWidth = 14; ctx.strokeStyle = "#000"; ctx.strokeText(words[k], x, y); ctx.fillStyle = k === active ? "#facc15" : "#fff"; if (k === active) { ctx.shadowColor = "#facc15"; ctx.shadowBlur = 16; } ctx.fillText(words[k], x, y); ctx.shadowBlur = 0; x += wsz[j] + sp; });
+            });
+          }
+          ctx.restore();
+        }
+        ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.font = "600 22px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
+        ctx.fillText("made with NOVA AI", W / 2, H - 26);
         ctx.fillStyle = "#a855f7"; ctx.fillRect(0, H - 8, W * Math.min(1, t / total), 8);
         if (t < total) requestAnimationFrame(frame); else setTimeout(() => rec.stop(), 150);
       }
       rec.start(250);
+      if (dest) { try { scheduleSound(ac, dest, scenes, total); } catch (e) {} }
       requestAnimationFrame(frame);
     });
   };
@@ -2618,7 +2896,7 @@ window.NOVA.config = {
   const CAPS = "\n\nNOVA automatically searches the web (Wikipedia and DuckDuckGo) for questions; when results are included in a message, rely on them and cite them. If none are included and you aren't sure of a recent fact, say so and suggest the user ask 'search <topic>'." +
     "\n\nYou can send the user files inside the chat. Only do this when they ask for a file:" +
     "\n- A downloadable file (txt, csv, json, md, html, srt, py, svg, etc.): a code block with language nova-file:filename.ext containing the complete file." +
-    "\n- A short video (when asked for a video, reel, TikTok or intro): a code block with language nova-video. First line: a short title. Then one caption per line (4-10 lines, max 8 words each). The app turns it into an animated captioned video they can download." +
+    "\n- A video (when asked for a video, reel, TikTok, Short, animation, intro or 'what if' video): ONE code block with language nova-video — never HTML, never code. First line: the title (a hook, e.g. 'What If the Sun Blew Up?'). Then one scene per line (7-12 scenes, one idea per scene, cut between places like a park, space, Earth, a city, and an end card): a caption (max 10 words) plus optional tags. {bg:…} = park, space, earth, sun, ocean, city, fire, forest, sky, night, snow, desert, dark, purple. {stick:1} to {stick:3} = cartoon stickman characters (black round head, colored hoodie) standing on the park path; give colors like {stick:red,blue}. {wave} = they wave. {chars:…} = 1-3 emojis as characters (e.g. {chars:☀️🌍}). {fx:…} = explode, shake, zoom, flash, rain, snow, fire, spin, fall, bounce, walk, glitch. Example lines: Meet Sam, he loves sunny days {bg:park} {stick:blue} {wave} / The Sun suddenly explodes {bg:space} {chars:☀️} {fx:explode}. The app animates it into a real MP4 video with camera shake, word-by-word captions, music and boom/whoosh sounds — so never say you can't make videos." +
     "\nNOVA also searches YouTube and shows playable video cards, watches YouTube videos from a pasted link (reads the transcript), checks live weather automatically, remembers things when the user says 'remember that…', reads answers aloud with the Listen button, and runs HTML code with the Run button." +
     "\nYou can't create AI photos or voice MP3 files; say so kindly if asked, and offer a video, a file or text instead. The app turns these blocks into real files. The user can also attach files; you'll see them as [Attached file …] sections.";
 
@@ -2691,6 +2969,18 @@ window.NOVA.config = {
       let left = tries.length, done = false;
       tries.forEach((fn) => withTimeout(fn(), 7000).then((r) => { if (!done && r.length) { done = true; resolve(r.slice(0, 6)); } }).catch(() => {}).finally(() => { if (--left === 0 && !done) resolve([]); }));
     });
+  }
+
+  function wantsVideo(text, msgs) {
+    const t = (text || "").trim();
+    const vid = /\b(video|vid|reel|tiktok|short|shorts|clip|animation|animate|intro|movie|cartoon)\b/i;
+    if (/youtu\.?be/i.test(t)) return false;
+    if (vid.test(t) && /\b(make|create|generate|do|build|give|render|animate|need|want|turn)\b/i.test(t) && !/\b(find|search|show me|look up|watch|summari[sz]e)\b/i.test(t)) return true;
+    if (t.length < 60 && /^(ok(ay)?|yes|yeah|yep|sure|bet|do it|go|make it|so make it|now make it|make|again|redo)/i.test(t)) {
+      const users = (msgs || []).filter((m) => m.role === "user").slice(-4, -1);
+      return users.some((m) => vid.test(m.content || "") && !/youtu\.?be|\b(find|search|watch)\b/i.test(m.content || ""));
+    }
+    return false;
   }
 
   /* ================= watch a YouTube video (free: title + transcript via mirrors) ================= */
@@ -2834,6 +3124,12 @@ window.NOVA.config = {
           const last = history[history.length - 1];
           history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + searchNote })]);
         } else step("No results found", "answering from what NOVA knows");
+      }
+      // video requests → force the nova-video format
+      if (prevUser && wantsVideo(prevUser.content, cur.messages)) {
+        step("Planning the video scenes");
+        const last = history[history.length - 1];
+        history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + "\n\n[NOVA: the user wants a video. Reply with one short hype line, then ONE ```nova-video block (title line, then 7-12 scene lines with {bg:} {stick:} {wave} {chars:} {fx:} tags as described; use stickman characters {stick:} whenever people appear, and {wave} if they greet or the user asks for waving). No HTML, no code, no MP4 disclaimers — the app renders it into a real video.]" })]);
       }
       // watch a YouTube link
       const wid = !inClaudeApp && prevUser ? ytLinkId(prevUser.content) : null;
