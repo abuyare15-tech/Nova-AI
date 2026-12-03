@@ -1,7 +1,7 @@
 {
   "name": "NOVA AI",
   "short_name": "NOVA",
-  "description": "Chat with AI, build websites in Code Studio and make videos in Video Studio.",
+  "description": "Free AI chat with files. No sign-in needed.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
