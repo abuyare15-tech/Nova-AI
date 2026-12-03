@@ -739,6 +739,16 @@ body.gated .app { filter: blur(6px); pointer-events: none; }
 .mic-btn.rec { color: #fff; background: var(--err); border-color: var(--err); box-shadow: 0 0 14px rgba(251, 113, 133, .6); animation: bob 1s infinite; }
 .gen-media video { max-height: 480px; }
 
+.ytv{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:10px 0 4px}
+.ytc{position:relative;font:inherit;text-align:left;cursor:pointer;width:100%;display:flex;flex-direction:column;gap:4px;background:#14081f;border:1px solid #3a1d5c;border-radius:12px;padding:6px;text-decoration:none;color:#eee;transition:border-color .2s}
+.ytc:hover{border-color:#b04bff}
+.ytc img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#000}
+.ytc b{font-size:12.5px;line-height:1.3;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ytc small{font-size:11px;color:#a98bc9}
+.ytplay{position:absolute;top:6px;left:6px;right:6px;aspect-ratio:16/9;display:grid;place-items:center;font-size:26px;color:#fff;text-shadow:0 0 12px #b04bff;pointer-events:none}
+.ytembed{margin:10px 0 4px;border-radius:14px;overflow:hidden;border:1px solid #3a1d5c;box-shadow:0 0 18px #7b2cff40;aspect-ratio:16/9;background:#000}
+.ytembed iframe{width:100%;height:100%;border:0;display:block}
+
 </style>
 </head>
 <body>
@@ -2462,6 +2472,9 @@ window.NOVA.config = {
     else body = md(m.content) + (m.streaming ? '<span class="cursor"></span>' : "");
     const srcs = !m.streaming && m.sources && m.sources.length
       ? '<div class="srcs"><span>Sources</span>' + m.sources.map((x, i) => '<a href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + (i + 1) + ". " + esc(x.title) + "</a>").join("") + "</div>" : "";
+    const vids = !m.streaming && m.videos && m.videos.length
+      ? '<div class="ytv">' + m.videos.map((v) => '<button type="button" class="ytc" data-act="ytplay" data-id="' + esc(v.id) + '"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/' + encodeURIComponent(v.id) + '/mqdefault.jpg"><span class="ytplay">▶</span><b>' + esc(v.title) + "</b><small>" + esc([v.author, v.len].filter(Boolean).join(" · ")) + "</small></button>").join("") + "</div>" : "";
+    const emb = !m.streaming && m.watch ? '<div class="ytembed"><iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(m.watch) + '?playsinline=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe></div>' : "";
     const meta = m.streaming ? "" :
       '<div class="meta"><span class="tag">' + esc(m.model ? modelName(m.model) : (ENGINES[m.engine] || ENGINES.demo).label) + "</span>" +
       (m.via && !m.error ? '<span class="via">' + (m.via.app ? esc(m.via.from) + " only runs on your published site" : m.via.signIn ? esc(m.via.from) + " needs a free sign-in" : esc(m.via.from) + " was busy") + "</span>" +
@@ -2469,7 +2482,7 @@ window.NOVA.config = {
       '<button type="button" data-act="copymsg" data-i="' + idx + '">Copy</button>' +
       ("speechSynthesis" in window && m.content ? '<button type="button" data-act="speak" data-i="' + idx + '">🔊 Listen</button>' : "") +
       (isLast ? '<button type="button" data-act="regen">Regenerate</button>' : "") + "</div>";
-    return '<div class="msg ai" data-i="' + idx + '"><div class="av">N</div><div class="bub"><div class="stepsbox">' + stepsHTML(m) + '</div><div class="body">' + body + "</div>" + srcs + meta + "</div></div>";
+    return '<div class="msg ai" data-i="' + idx + '"><div class="av">N</div><div class="bub"><div class="stepsbox">' + stepsHTML(m) + '</div><div class="body">' + body + "</div>" + emb + vids + srcs + meta + "</div></div>";
   }
 
   function fileHTML(r) {
@@ -2606,7 +2619,7 @@ window.NOVA.config = {
     "\n\nYou can send the user files inside the chat. Only do this when they ask for a file:" +
     "\n- A downloadable file (txt, csv, json, md, html, srt, py, svg, etc.): a code block with language nova-file:filename.ext containing the complete file." +
     "\n- A short video (when asked for a video, reel, TikTok or intro): a code block with language nova-video. First line: a short title. Then one caption per line (4-10 lines, max 8 words each). The app turns it into an animated captioned video they can download." +
-    "\nNOVA also checks live weather automatically, remembers things when the user says 'remember that…', reads answers aloud with the Listen button, and runs HTML code with the Run button." +
+    "\nNOVA also searches YouTube and shows playable video cards, watches YouTube videos from a pasted link (reads the transcript), checks live weather automatically, remembers things when the user says 'remember that…', reads answers aloud with the Listen button, and runs HTML code with the Run button." +
     "\nYou can't create AI photos or voice MP3 files; say so kindly if asked, and offer a video, a file or text instead. The app turns these blocks into real files. The user can also attach files; you'll see them as [Attached file …] sections.";
 
   /* ================= web search (free: Wikipedia + DuckDuckGo, no key) ================= */
@@ -2650,6 +2663,96 @@ window.NOVA.config = {
     ];
     await Promise.allSettled(jobs.map((p) => withTimeout(p, 8000)));
     return out.slice(0, 4);
+  }
+
+  /* ================= YouTube search (free, no key: Invidious/Piped mirrors) ================= */
+  function ytQuery(text) {
+    const t = (text || "").trim();
+    if (!/\b(youtube|yt|you tube)\b|\bvideos?\s+(?:of|about|on|for)\b|\b(find|show|search|look up|get)\b.{0,30}\bvideos?\b/i.test(t)) return null;
+    if (/\b(make|create|generate|edit)\b.{0,20}\b(video|reel|tiktok|intro)\b/i.test(t)) return null;
+    return t.replace(/^(hey|yo|bro|nova)[,\s]+/i, "")
+      .replace(/\b(can you|could you|please|pls|plz|for me|me|find|show|search|look up|get|give|on|in|from|youtube|you tube|yt|videos?|vids?|some|a few|the|of|about|for|watch)\b/gi, " ")
+      .replace(/[?.!,]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || null;
+  }
+  const fmtLen = (s) => { s = +s || 0; if (!s) return ""; const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+  async function ytSearch(q, signal) {
+    const enc = encodeURIComponent(q);
+    const inv = ["https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be", "https://invidious.f5.si", "https://iv.melmac.space"];
+    const piped = ["https://pipedapi.kavin.rocks", "https://api.piped.private.coffee", "https://pipedapi.adminforge.de"];
+    const tries = inv.map((h) => async () => {
+      const j = await (await fetch(h + "/api/v1/search?type=video&q=" + enc, { signal })).json();
+      return (Array.isArray(j) ? j : []).filter((v) => v.videoId).map((v) => ({ id: v.videoId, title: v.title, author: v.author, len: fmtLen(v.lengthSeconds), views: v.viewCount, desc: (v.description || "").slice(0, 160) }));
+    }).concat(piped.map((h) => async () => {
+      const j = await (await fetch(h + "/search?filter=videos&q=" + enc, { signal })).json();
+      return ((j && j.items) || []).filter((v) => v.url).map((v) => ({ id: (v.url.match(/v=([\w-]{11})/) || [])[1], title: v.title, author: v.uploaderName, len: fmtLen(v.duration), views: v.views, desc: (v.shortDescription || "").slice(0, 160) })).filter((v) => v.id);
+    }));
+    // race them: first mirror that gives results wins
+    return new Promise((resolve) => {
+      let left = tries.length, done = false;
+      tries.forEach((fn) => withTimeout(fn(), 7000).then((r) => { if (!done && r.length) { done = true; resolve(r.slice(0, 6)); } }).catch(() => {}).finally(() => { if (--left === 0 && !done) resolve([]); }));
+    });
+  }
+
+  /* ================= watch a YouTube video (free: title + transcript via mirrors) ================= */
+  function ytLinkId(text) {
+    const m = (text || "").match(/(?:youtube\.com\/(?:watch\?(?:[^ ]*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/|m\.youtube\.com\/watch\?v=)([\w-]{11})/i);
+    return m ? m[1] : null;
+  }
+  function vttToText(vtt) {
+    const out = [];
+    let lastLine = "";
+    vtt.split(/\r?\n/).forEach((l) => {
+      if (!l.trim() || /^WEBVTT|^Kind:|^Language:|^NOTE|-->|^\d+$/.test(l)) return;
+      const t = l.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').trim();
+      if (t && t !== lastLine) { out.push(t); lastLine = t; }
+    });
+    return out.join(" ").replace(/\s+/g, " ");
+  }
+  async function ytWatch(id, signal) {
+    const info = { id, title: "", author: "", desc: "", len: "", transcript: "" };
+    const pickCap = (caps, get) => caps.find((c) => /^en/i.test(get(c)) && !/auto/i.test(JSON.stringify(c))) || caps.find((c) => /^en/i.test(get(c))) || caps[0];
+    const inv = ["https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be", "https://invidious.f5.si", "https://iv.melmac.space"].map((h) => async () => {
+      const v = await (await fetch(h + "/api/v1/videos/" + id + "?fields=title,author,description,lengthSeconds,captions", { signal })).json();
+      if (!v || !v.title) throw new Error("no");
+      const r = { title: v.title, author: v.author, desc: (v.description || "").slice(0, 1500), len: fmtLen(v.lengthSeconds), transcript: "" };
+      const caps = v.captions || [];
+      if (caps.length) {
+        const c = pickCap(caps, (x) => x.language_code || x.languageCode || "");
+        r.transcript = vttToText(await (await fetch(h + c.url, { signal })).text());
+      }
+      if (!r.transcript) throw Object.assign(new Error("nocap"), { partial: r });
+      return r;
+    });
+    const piped = ["https://pipedapi.kavin.rocks", "https://api.piped.private.coffee", "https://pipedapi.adminforge.de"].map((h) => async () => {
+      const v = await (await fetch(h + "/streams/" + id, { signal })).json();
+      if (!v || !v.title) throw new Error("no");
+      const r = { title: v.title, author: v.uploader, desc: (v.description || "").replace(/<[^>]+>/g, " ").slice(0, 1500), len: fmtLen(v.duration), transcript: "" };
+      const caps = v.subtitles || [];
+      if (caps.length) {
+        const c = pickCap(caps, (x) => x.code || "");
+        r.transcript = vttToText(await (await fetch(c.url, { signal })).text());
+      }
+      if (!r.transcript) throw Object.assign(new Error("nocap"), { partial: r });
+      return r;
+    });
+    let partial = null;
+    const got = await new Promise((resolve) => {
+      const all = inv.concat(piped);
+      let left = all.length, done = false;
+      all.forEach((fn) => withTimeout(fn(), 10000).then((r) => { if (!done) { done = true; resolve(r); } })
+        .catch((e) => { if (e && e.partial && !partial) partial = e.partial; })
+        .finally(() => { if (--left === 0 && !done) resolve(null); }));
+    });
+    const r = got || partial;
+    if (r) Object.assign(info, r);
+    if (!info.title) {
+      try {
+        const o = await withTimeout(fetch("https://noembed.com/embed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + id), { signal }).then((x) => x.json()), 6000);
+        if (o && o.title) { info.title = o.title; info.author = o.author_name || ""; }
+      } catch (e) {}
+    }
+    if (info.transcript.length > 14000) info.transcript = info.transcript.slice(0, 14000) + " …(transcript cut for length)";
+    return info;
   }
 
   /* ================= weather ================= */
@@ -2707,7 +2810,7 @@ window.NOVA.config = {
     step("Reading your message");
     if (prevUser && prevUser.files && prevUser.files.length) step("Reading " + prevUser.files.length + " file" + (prevUser.files.length > 1 ? "s" : ""), prevUser.files.map((f) => f.name).join(", "));
     let fencesSeen = 0, wroteAnswer = false, searchNote = "";
-    const sq = !inClaudeApp && prevUser ? searchQuery(prevUser.content) : null;
+    const sq = !inClaudeApp && prevUser && !ytQuery(prevUser.content) && !ytLinkId(prevUser.content) ? searchQuery(prevUser.content) : null;
     if (appSwap) am.via = appSwap;
     cur.messages.push(am);
     liveRoom = true;
@@ -2731,6 +2834,49 @@ window.NOVA.config = {
           const last = history[history.length - 1];
           history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + searchNote })]);
         } else step("No results found", "answering from what NOVA knows");
+      }
+      // watch a YouTube link
+      const wid = !inClaudeApp && prevUser ? ytLinkId(prevUser.content) : null;
+      if (wid) {
+        step("Opening the YouTube video", "youtu.be/" + wid);
+        let v = null;
+        try { v = await ytWatch(wid, ac.signal); } catch (er) { if (er && er.name === "AbortError") throw er; }
+        am.watch = wid;
+        am.sources = (am.sources || []).concat([{ title: (v && v.title) || "YouTube video", url: "https://www.youtube.com/watch?v=" + wid }]);
+        let note;
+        if (v && v.transcript) {
+          step("Watching the video", (v.title || "") + " — read " + v.transcript.split(" ").length.toLocaleString() + " words of transcript");
+          note = "\n\n[NOVA watched this YouTube video by reading its transcript. Answer the user's question about it (if they didn't ask anything specific, give a clear summary with the key points). The video is shown in a player above your answer.]\nTitle: " + v.title + "\nChannel: " + v.author + (v.len ? "\nLength: " + v.len : "") + (v.desc ? "\nDescription: " + v.desc : "") + "\nTranscript: " + v.transcript;
+        } else if (v && v.title) {
+          step("No transcript on this video", "using the title and description");
+          note = "\n\n[This YouTube video has no captions NOVA could read, so you only know its details below. Say so honestly in one line, then help using the title/description. Don't pretend you watched it.]\nTitle: " + v.title + "\nChannel: " + v.author + (v.desc ? "\nDescription: " + v.desc : "");
+        } else {
+          step("Couldn't open the video", "YouTube mirrors are busy");
+          note = "\n\n[NOVA couldn't load this YouTube video right now (free mirrors busy). Say so briefly, mention the player above still works, and suggest trying again in a minute. Don't guess what's in it.]";
+        }
+        const last = history[history.length - 1];
+        history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + note })]);
+      }
+      // YouTube
+      const yq = !inClaudeApp && prevUser && !ytLinkId(prevUser.content) ? ytQuery(prevUser.content) : null;
+      if (yq) {
+        step("Searching YouTube", yq);
+        let vids = [];
+        try { vids = await ytSearch(yq, ac.signal); } catch (er) { if (er && er.name === "AbortError") throw er; }
+        const ytLink = "https://www.youtube.com/results?search_query=" + encodeURIComponent(yq);
+        am.sources = (am.sources || []).concat([{ title: "YouTube search: " + yq, url: ytLink }]);
+        let note;
+        if (vids.length) {
+          am.videos = vids;
+          step("Found " + vids.length + " videos", vids.slice(0, 3).map((v) => v.title).join(", "));
+          note = "\n\n[YouTube search results for \"" + yq + "\" — the app already shows these as tappable video cards under your answer, so just briefly recommend the best ones by title and channel. Don't paste URLs.]\n" +
+            vids.map((v, i) => (i + 1) + ". " + v.title + " — " + (v.author || "") + (v.len ? " (" + v.len + ")" : "") + (v.views ? ", " + Number(v.views).toLocaleString() + " views" : "") + (v.desc ? "\n   " + v.desc : "")).join("\n");
+        } else {
+          step("YouTube mirrors busy", "giving a search link instead");
+          note = "\n\n[YouTube search was unavailable right now. Tell the user briefly, and say they can tap the \"YouTube search\" link under your answer to see results. Don't invent video titles.]";
+        }
+        const last = history[history.length - 1];
+        history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + note })]);
       }
       // weather (Open-Meteo, free, no key)
       const wq = !inClaudeApp && prevUser ? weatherPlace(prevUser.content) : null;
@@ -2972,6 +3118,14 @@ window.NOVA.config = {
     const b = e.target.closest("button[data-act]");
     if (!b) return;
     const act = b.dataset.act;
+    if (act === "ytplay") {
+      const grid = b.closest(".ytv");
+      let p = grid.previousElementSibling && grid.previousElementSibling.classList.contains("ytembed") ? grid.previousElementSibling : null;
+      if (!p) { p = document.createElement("div"); p.className = "ytembed"; grid.parentNode.insertBefore(p, grid); }
+      p.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(b.dataset.id) + '?autoplay=1&playsinline=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>';
+      p.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return;
+    }
     if (act === "preview") {
       const box = b.closest(".code");
       let fr = box.querySelector("iframe");
