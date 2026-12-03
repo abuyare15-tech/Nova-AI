@@ -707,6 +707,29 @@ dialog::backdrop { background: rgba(3, 1, 8, .7); backdrop-filter: blur(4px); }
 .gate-note { font-size: 13px; }
 body.gated .app { filter: blur(6px); pointer-events: none; }
 
+/* activity steps: one quiet line like Claude's, tap it to open the list */
+.steps { margin: 0 0 6px; max-width: 100%; }
+.steps summary { list-style: none; display: inline-flex; align-items: center; gap: 10px; max-width: 100%; padding: 4px 0; cursor: pointer; font-size: 15px; color: var(--muted); -webkit-tap-highlight-color: transparent; }
+.steps summary::-webkit-details-marker { display: none; }
+.st-now { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #b9aedb;
+  background: linear-gradient(90deg, #8f84b8 0%, #e9d5ff 50%, #8f84b8 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: shimmer 2.2s linear infinite; }
+.steps:not(:has(.st-dots)) .st-now { animation: none; -webkit-text-fill-color: var(--muted); }
+@keyframes shimmer { to { background-position: -200% 0; } }
+.st-dots { display: inline-flex; gap: 4px; flex-shrink: 0; }
+.st-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px var(--accent); animation: bob 1s infinite ease-in-out; }
+.st-dots i:nth-child(2) { animation-delay: .15s; } .st-dots i:nth-child(3) { animation-delay: .3s; }
+.st-ok { color: var(--glow); font-weight: 700; text-shadow: 0 0 8px var(--accent); }
+.st-chev { color: var(--glow); font-size: 18px; line-height: 1; transition: transform .2s; }
+.steps[open] .st-chev { transform: rotate(90deg); }
+.steps ol { list-style: none; margin: 6px 0 4px 3px; padding: 4px 0 4px 16px; display: flex; flex-direction: column; gap: 10px;
+  border-left: 2px solid var(--accent); box-shadow: -6px 0 12px -8px var(--accent); }
+.steps li { display: grid; grid-template-columns: 10px auto minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 14px; }
+.st-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+.steps li.live .st-dot { background: var(--glow); animation: bob 1s infinite; }
+.st-t { color: var(--fg); white-space: nowrap; }
+.st-d { font: 12px var(--mono); color: var(--glow); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st-s { color: var(--muted); font: 11px var(--mono); font-variant-numeric: tabular-nums; }
+
 </style>
 </head>
 <body>
@@ -2305,6 +2328,25 @@ window.NOVA.config = {
     return esc(u && u.name ? u.name.charAt(0).toUpperCase() : "You".charAt(0));
   }
 
+  /* ---- live activity: what NOVA is doing, tap to see every step ---- */
+  function stepsHTML(m) {
+    const st = m.steps;
+    if (!st || !st.length) return "";
+    const lastS = st[st.length - 1];
+    const secs = ((m.doneAt || Date.now()) - st[0].at) / 1000;
+    const head = m.streaming
+      ? '<span class="st-dots"><i></i><i></i><i></i></span><span class="st-now">' + esc(lastS.t) + "…</span>"
+      : '<span class="st-ok">✓</span><span class="st-now">Worked for ' + secs.toFixed(1) + "s</span>";
+    const list = st.map((x, i) => {
+      const dur = ((i + 1 < st.length ? st[i + 1].at : (m.doneAt || Date.now())) - x.at) / 1000;
+      const live = m.streaming && i === st.length - 1;
+      return '<li class="' + (live ? "live" : "done") + '"><span class="st-dot"></span><span class="st-t">' + esc(x.t) + "</span>" +
+        ('<span class="st-d">' + esc(x.d || "") + "</span>") + '<span class="st-s">' + (live ? "…" : dur.toFixed(1) + "s") + "</span></li>";
+    }).join("");
+    const open = !!m.stepsOpen; // closed like Claude's; tap to see the steps
+    return '<details class="steps"' + (open ? " open" : "") + '><summary>' + head + '<span class="st-chev">›</span></summary><ol>' + list + "</ol></details>";
+  }
+
   function msgHTML(m, idx, isLast) {
     if (m.role === "user")
       return '<div class="msg user" data-i="' + idx + '"><div class="av">' + userAvatar() + '</div><div class="ucol">' +
@@ -2319,7 +2361,7 @@ window.NOVA.config = {
       const head = m.action ? who + " needs one quick step" : who + " couldn't answer";
       body = (m.content ? md(m.content) : "") + '<div class="err-box' + (m.action ? " info" : "") + '"><b class="err-h">' + esc(head) + "</b>" + esc(m.error) + btn + "</div>";
     }
-    else if (!m.content && m.streaming) body = '<span class="thinking"><i></i><i></i><i></i></span>';
+    else if (!m.content && m.streaming) body = "";
     else body = md(m.content) + (m.streaming ? '<span class="cursor"></span>' : "");
     const meta = m.streaming ? "" :
       '<div class="meta"><span class="tag">' + esc(m.model ? modelName(m.model) : (ENGINES[m.engine] || ENGINES.demo).label) + "</span>" +
@@ -2327,7 +2369,7 @@ window.NOVA.config = {
         (m.via.signIn && isLast ? '<button type="button" class="via-btn" data-act="puterlogin">Use ' + esc(m.via.from) + "</button>" : "") : "") +
       '<button type="button" data-act="copymsg" data-i="' + idx + '">Copy</button>' +
       (isLast ? '<button type="button" data-act="regen">Regenerate</button>' : "") + "</div>";
-    return '<div class="msg ai" data-i="' + idx + '"><div class="av">N</div><div class="bub"><div class="body">' + body + "</div>" + meta + "</div></div>";
+    return '<div class="msg ai" data-i="' + idx + '"><div class="av">N</div><div class="bub"><div class="stepsbox">' + stepsHTML(m) + '</div><div class="body">' + body + "</div>" + meta + "</div></div>";
   }
 
   function fileHTML(r) {
@@ -2387,7 +2429,7 @@ window.NOVA.config = {
   scroller.addEventListener("scroll", updateJump, { passive: true });
 
   // fade-in: new text arrives in pieces; each piece fades in from where it started
-  const FADE_MS = 420;
+  const FADE_MS = 220;
   let fadeMarks = []; // [{at: character offset in rendered text, t: time it arrived}]
   function applyFade(root) {
     const now = performance.now();
@@ -2438,7 +2480,9 @@ window.NOVA.config = {
       const node = nodes[nodes.length - 1];
       if (!node) return;
       const body = node.querySelector(".body");
-      if (!m.content) { body.innerHTML = '<span class="thinking"><i></i><i></i><i></i></span>'; return; }
+      const sb = node.querySelector(".stepsbox");
+      if (sb) sb.innerHTML = stepsHTML(m);
+      if (!m.content) { body.innerHTML = ""; return; }
       const html = md(m.content);
       const len = textLen(html);
       if (len > shownLen) { fadeMarks.push({ at: shownLen, t: performance.now() }); shownLen = len; }
@@ -2470,7 +2514,13 @@ window.NOVA.config = {
       model = "anthropic/claude-haiku-5-5";
       engineValue = "puter:" + model;
     }
-    const am = { role: "assistant", content: "", engine: key, model, streaming: true };
+    const am = { role: "assistant", content: "", engine: key, model, streaming: true, steps: [] };
+    const step = (t, d) => { am.steps.push({ t, d: d || "", at: Date.now() }); paintStreaming(am); };
+    const prevUser = cur.messages[cur.messages.length - 1];
+    step("Reading your message");
+    if (prevUser && prevUser.files && prevUser.files.length) step("Reading " + prevUser.files.length + " file" + (prevUser.files.length > 1 ? "s" : ""), prevUser.files.map((f) => f.name).join(", "));
+    step("Thinking");
+    let fencesSeen = 0, wroteAnswer = false;
     if (appSwap) am.via = appSwap;
     cur.messages.push(am);
     liveRoom = true;
@@ -2501,6 +2551,17 @@ window.NOVA.config = {
       };
       for await (const chunk of withFallback(chainFor(engineValue), history, ac.signal, status, { system: N.settings().system + CAPS, onAnswered }, onSwitch)) {
         am.content += chunk;
+        if (!wroteAnswer && am.content.trim()) { wroteAnswer = true; step("Writing the answer"); }
+        // every new ``` block is a file or code being created
+        const opens = am.content.match(/```[^\n`]*\n/g) || [];
+        const starts = opens.filter((_, i) => i % 2 === 0);
+        while (fencesSeen < starts.length) {
+          const tag = starts[fencesSeen].replace(/```|\n/g, "").trim();
+          const fm = tag.match(/^nova-file:(.+)$/i);
+          if (fm) step("Creating file", fm[1]);
+          else step("Writing code", tag || "code");
+          fencesSeen++;
+        }
         paintStreaming(am);
       }
     } catch (e) {
@@ -2514,6 +2575,7 @@ window.NOVA.config = {
         if (e && e.action) am.action = e.action;
       }
     } finally {
+      am.doneAt = Date.now();
       am.streaming = false;
       if (pending) { cancelAnimationFrame(pending); pending = 0; }
       busy = null;
@@ -2648,6 +2710,14 @@ window.NOVA.config = {
     else send(promptEl.value);
   });
 
+  // remember when someone taps the steps box open or closed
+  msgsEl.addEventListener("click", (e) => {
+    const sum = e.target.closest(".steps summary");
+    if (!sum || !cur) return;
+    const node = sum.closest(".msg");
+    const m = node && cur.messages[+node.dataset.i];
+    if (m) m.stepsOpen = !sum.parentElement.open;
+  }, true);
   msgsEl.addEventListener("click", (e) => {
     const b = e.target.closest("button[data-act]");
     if (!b) return;
