@@ -730,6 +730,15 @@ body.gated .app { filter: blur(6px); pointer-events: none; }
 .st-d { font: 12px var(--mono); color: var(--glow); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .st-s { color: var(--muted); font: 11px var(--mono); font-variant-numeric: tabular-nums; }
 
+.srcs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+.srcs span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; margin-right: 2px; }
+.srcs a { font-size: 12px; text-decoration: none; color: var(--glow); border: 1px solid var(--line2); background: var(--panel); border-radius: 999px; padding: 3px 10px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srcs a:hover { border-color: var(--accent); }
+
+.code-run { display: block; width: 100%; height: 360px; border: 0; border-top: 1px solid var(--line2); background: #fff; }
+.mic-btn.rec { color: #fff; background: var(--err); border-color: var(--err); box-shadow: 0 0 14px rgba(251, 113, 133, .6); animation: bob 1s infinite; }
+.gen-media video { max-height: 480px; }
+
 </style>
 </head>
 <body>
@@ -796,6 +805,9 @@ body.gated .app { filter: blur(6px); pointer-events: none; }
                 </select>
               </label>
               <span class="eng-status" id="engStatus"></span>
+              <button type="button" class="attach-btn mic-btn" id="micBtn" aria-label="Talk instead of typing" title="Voice typing" hidden>
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+              </button>
               <button type="submit" class="send" id="sendBtn" aria-label="Send message">
                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
@@ -1559,6 +1571,90 @@ window.NOVA.config = {
 
 </script>
 <script>
+/* NOVA AI — turns a short script into an animated captioned video, right on the device. */
+(function () {
+  "use strict";
+  const N = window.NOVA;
+  function pickMime() {
+    const list = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+    for (const m of list) if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m;
+    return "";
+  }
+  function wrap(ctx, text, maxW) {
+    const words = String(text).split(/\s+/), lines = [];
+    let line = "";
+    words.forEach((w) => { const t = line ? line + " " + w : w; if (line && ctx.measureText(t).width > maxW) { lines.push(line); line = w; } else line = t; });
+    if (line) lines.push(line);
+    return lines;
+  }
+  N.makeVideo = function (script) {
+    return new Promise((resolve, reject) => {
+      const mime = pickMime();
+      const cv = document.createElement("canvas");
+      if (!mime || !cv.captureStream) { reject(new Error("This browser can't record video. Try Chrome or Safari.")); return; }
+      const W = 720, H = 1280;
+      cv.width = W; cv.height = H;
+      const ctx = cv.getContext("2d");
+      const lines = script.split("\n").map((l) => l.replace(/^[-*\d.)\s]+/, "").trim()).filter(Boolean).slice(0, 12);
+      if (!lines.length) { reject(new Error("The video script was empty.")); return; }
+      const title = lines.shift();
+      const scenes = [{ t: title, big: true }].concat(lines.map((t) => ({ t })));
+      const per = 2.6, total = scenes.length * per + 0.6;
+      const hues = [270, 290, 250, 310, 230, 280];
+      const stream = cv.captureStream(30);
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4000000 });
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.onstop = () => {
+        const type = mime.split(";")[0];
+        const blob = new Blob(chunks, { type });
+        resolve({ url: URL.createObjectURL(blob), ext: type === "video/mp4" ? "mp4" : "webm", size: blob.size });
+      };
+      const t0 = performance.now();
+      function frame() {
+        const t = (performance.now() - t0) / 1000;
+        const i = Math.min(scenes.length - 1, Math.floor(t / per));
+        const local = t - i * per;
+        const hue = hues[i % hues.length];
+        const g = ctx.createLinearGradient(0, 0, W, H);
+        g.addColorStop(0, "hsl(" + hue + ",70%,8%)");
+        g.addColorStop(1, "hsl(" + (hue + 30) + ",75%,28%)");
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+        const lx = W * (0.5 + 0.35 * Math.sin(t * 0.7)), ly = H * (0.35 + 0.15 * Math.cos(t * 0.5));
+        const rg = ctx.createRadialGradient(lx, ly, 0, lx, ly, 700);
+        rg.addColorStop(0, "rgba(216,180,254,.35)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+        const sc = scenes[i];
+        const pop = Math.min(1, local / 0.35), fade = Math.min(1, (per - local) / 0.3);
+        const s = 0.85 + 0.15 * (1 - Math.pow(1 - pop, 3));
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(pop, i === scenes.length - 1 ? 1 : fade));
+        ctx.translate(W / 2, H / 2); ctx.scale(s, s);
+        const size = sc.big ? 92 : 70;
+        ctx.font = "800 " + size + "px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        const ls = wrap(ctx, sc.t, W * 0.82), lh = size * 1.18;
+        ls.forEach((l, k) => {
+          const y = (k - (ls.length - 1) / 2) * lh;
+          ctx.lineWidth = size * 0.16; ctx.lineJoin = "round"; ctx.strokeStyle = "rgba(0,0,0,.85)"; ctx.strokeText(l, 0, y);
+          ctx.shadowColor = "#a855f7"; ctx.shadowBlur = sc.big ? 40 : 18;
+          ctx.fillStyle = sc.big ? "#ffffff" : (i % 2 ? "#facc15" : "#ffffff"); ctx.fillText(l, 0, y);
+          ctx.shadowBlur = 0;
+        });
+        ctx.restore();
+        ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = "600 26px Inter, system-ui, sans-serif"; ctx.textAlign = "center";
+        ctx.fillText("made with NOVA AI", W / 2, H - 70);
+        ctx.fillStyle = "#a855f7"; ctx.fillRect(0, H - 8, W * Math.min(1, t / total), 8);
+        if (t < total) requestAnimationFrame(frame); else setTimeout(() => rec.stop(), 150);
+      }
+      rec.start(250);
+      requestAnimationFrame(frame);
+    });
+  };
+})();
+
+</script>
+<script>
 /* NOVA AI — chat: history, streaming, markdown, typewriter placeholder, four free engines. */
 (function () {
   "use strict";
@@ -1643,6 +1739,7 @@ window.NOVA.config = {
         '<div class="code" data-lang="' + esc(studio || lang) + '"><div class="code-h"><span>' + esc(lang || "code") + '</span><span class="sp"></span>' +
         '<button type="button" data-act="copy">Copy</button>' +
         '<button type="button" data-act="dlcode">Download</button>' +
+        (/^(html|htm|svg)$/.test(lang) ? '<button type="button" class="studio" data-act="preview">▶ Run</button>' : "") +
         (studio ? '<button type="button" class="studio" data-act="studio">Open in Code Studio</button>' : "") +
         "</div><pre><code>" + esc(m[2].replace(/\n$/, "")) + "</code></pre></div>";
       last = re.lastIndex;
@@ -1654,7 +1751,7 @@ window.NOVA.config = {
   N.md = md;
 
   /* Cards for media the AI asks to create. Filled in by hydrateGen() once the reply is finished. */
-  const GEN_LABEL = { image: "Image", voice: "Voiceover (mp3)", video: "AI video (mp4)", file: "File" };
+  const GEN_LABEL = { image: "Image", voice: "Voiceover (mp3)", video: "Video", file: "File" };
   function genCard(kind, name, body, idx, open) {
     const fname = kind === "file" ? (name || "nova-file.txt").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 80) : "";
     const label = kind === "file" ? fname : GEN_LABEL[kind];
@@ -2363,13 +2460,16 @@ window.NOVA.config = {
     }
     else if (!m.content && m.streaming) body = "";
     else body = md(m.content) + (m.streaming ? '<span class="cursor"></span>' : "");
+    const srcs = !m.streaming && m.sources && m.sources.length
+      ? '<div class="srcs"><span>Sources</span>' + m.sources.map((x, i) => '<a href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + (i + 1) + ". " + esc(x.title) + "</a>").join("") + "</div>" : "";
     const meta = m.streaming ? "" :
       '<div class="meta"><span class="tag">' + esc(m.model ? modelName(m.model) : (ENGINES[m.engine] || ENGINES.demo).label) + "</span>" +
       (m.via && !m.error ? '<span class="via">' + (m.via.app ? esc(m.via.from) + " only runs on your published site" : m.via.signIn ? esc(m.via.from) + " needs a free sign-in" : esc(m.via.from) + " was busy") + "</span>" +
         (m.via.signIn && isLast ? '<button type="button" class="via-btn" data-act="puterlogin">Use ' + esc(m.via.from) + "</button>" : "") : "") +
       '<button type="button" data-act="copymsg" data-i="' + idx + '">Copy</button>' +
+      ("speechSynthesis" in window && m.content ? '<button type="button" data-act="speak" data-i="' + idx + '">🔊 Listen</button>' : "") +
       (isLast ? '<button type="button" data-act="regen">Regenerate</button>' : "") + "</div>";
-    return '<div class="msg ai" data-i="' + idx + '"><div class="av">N</div><div class="bub"><div class="stepsbox">' + stepsHTML(m) + '</div><div class="body">' + body + "</div>" + meta + "</div></div>";
+    return '<div class="msg ai" data-i="' + idx + '"><div class="av">N</div><div class="bub"><div class="stepsbox">' + stepsHTML(m) + '</div><div class="body">' + body + "</div>" + srcs + meta + "</div></div>";
   }
 
   function fileHTML(r) {
@@ -2502,9 +2602,96 @@ window.NOVA.config = {
   }
   function updateSendState() { sendBtn.disabled = !busy && !promptEl.value.trim() && !(typeof attached !== "undefined" && attached.length); }
 
-  const CAPS = "\n\nYou can send the user files inside the chat. Only do this when they ask for a file:" +
+  const CAPS = "\n\nNOVA automatically searches the web (Wikipedia and DuckDuckGo) for questions; when results are included in a message, rely on them and cite them. If none are included and you aren't sure of a recent fact, say so and suggest the user ask 'search <topic>'." +
+    "\n\nYou can send the user files inside the chat. Only do this when they ask for a file:" +
     "\n- A downloadable file (txt, csv, json, md, html, srt, py, svg, etc.): a code block with language nova-file:filename.ext containing the complete file." +
-    "\nYou can't create pictures, audio or video; say so kindly if asked, and offer a file or text instead. The app turns these blocks into real files. The user can also attach files; you'll see them as [Attached file …] sections.";
+    "\n- A short video (when asked for a video, reel, TikTok or intro): a code block with language nova-video. First line: a short title. Then one caption per line (4-10 lines, max 8 words each). The app turns it into an animated captioned video they can download." +
+    "\nNOVA also checks live weather automatically, remembers things when the user says 'remember that…', reads answers aloud with the Listen button, and runs HTML code with the Run button." +
+    "\nYou can't create AI photos or voice MP3 files; say so kindly if asked, and offer a video, a file or text instead. The app turns these blocks into real files. The user can also attach files; you'll see them as [Attached file …] sections.";
+
+  /* ================= web search (free: Wikipedia + DuckDuckGo, no key) ================= */
+  function searchQuery(text) {
+    const t = (text || "").trim();
+    if (!t) return null;
+    const m = t.match(/^(?:please\s+)?(?:search(?:\s+(?:the\s+web|online|google|for))?|look\s+up|google|find\s+info(?:rmation)?\s+(?:on|about))\s*:?\s+(.+)/i);
+    if (m) return m[1].replace(/[?.!]+$/, "");
+    if (/\b(code|html|css|javascript|write me|make me|build|create|translate|rewrite|fix)\b/i.test(t)) return null;
+    if (/\b(who|what|when|where|which|how (many|much|old|tall|far|long|does|did)|why did|latest|news|today|current|right now|population|capital of|president|ceo|founded|born|died|released|price of|weather)\b/i.test(t) && t.length > 8) {
+      return t.replace(/^(hey|yo|bro|nova)[,\s]+/i, "").replace(/[?.!]+$/, "")
+        .replace(/^(can you tell me|do you know|tell me)\s+/i, "")
+        .replace(/^(who|what|when|where|which|why)\s+(is|are|was|were|did|does|do)\s+(the\s+)?/i, "").slice(0, 120) || t;
+    }
+    return null;
+  }
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+  async function webSearch(q, signal) {
+    const out = [];
+    const enc = encodeURIComponent(q);
+    const jobs = [
+      (async () => {
+        const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&format=json&origin=*&srsearch=" + enc, { signal });
+        const j = await r.json();
+        const titles = ((j.query && j.query.search) || []).map((x) => x.title);
+        if (!titles.length) return;
+        const r2 = await fetch("https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exchars=1400&format=json&origin=*&titles=" + encodeURIComponent(titles.join("|")), { signal });
+        const j2 = await r2.json();
+        const pages = Object.values((j2.query && j2.query.pages) || {});
+        titles.forEach((title) => {
+          const p = pages.find((x) => x.title === title);
+          if (p && p.extract) out.push({ title: title + " (Wikipedia)", url: "https://en.wikipedia.org/wiki/" + encodeURIComponent(title.replace(/ /g, "_")), text: p.extract });
+        });
+      })(),
+      (async () => {
+        const r = await fetch("https://api.duckduckgo.com/?format=json&no_html=1&skip_disambig=1&q=" + enc, { signal });
+        const j = await r.json();
+        if (j.AbstractText) out.unshift({ title: (j.Heading || q) + " (" + (j.AbstractSource || "DuckDuckGo") + ")", url: j.AbstractURL || "https://duckduckgo.com/?q=" + enc, text: j.AbstractText });
+        if (j.Answer) out.unshift({ title: "Instant answer", url: "https://duckduckgo.com/?q=" + enc, text: String(j.Answer) });
+      })()
+    ];
+    await Promise.allSettled(jobs.map((p) => withTimeout(p, 8000)));
+    return out.slice(0, 4);
+  }
+
+  /* ================= weather ================= */
+  function weatherPlace(text) {
+    const m = (text || "").match(/\b(?:weather|temperature|forecast|rain|snow)\b(?:[^a-z]+(?:like|today|tomorrow|now|this week))?(?:\s+(?:in|for|at)\s+([a-z .,'-]{2,40}))?/i);
+    if (!m) return null;
+    return (m[1] || N.store.get("city", "Minneapolis")).replace(/\b(today|tomorrow|now|this week|right now)\b/ig, "").replace(/[?.!,]+$/, "").trim() || "Minneapolis";
+  }
+  async function getWeather(place, signal) {
+    const g = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + encodeURIComponent(place), { signal })).json();
+    const p = g.results && g.results[0];
+    if (!p) return null;
+    const u = "https://api.open-meteo.com/v1/forecast?latitude=" + p.latitude + "&longitude=" + p.longitude +
+      "&current=temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days=4";
+    const w = await (await fetch(u, { signal })).json();
+    const CODES = { 0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "cloudy", 45: "fog", 48: "fog", 51: "light drizzle", 53: "drizzle", 55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain", 71: "light snow", 73: "snow", 75: "heavy snow", 77: "snow grains", 80: "rain showers", 81: "rain showers", 82: "heavy showers", 85: "snow showers", 86: "heavy snow showers", 95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail" };
+    const c = w.current || {};
+    let out = p.name + (p.admin1 ? ", " + p.admin1 : "") + (p.country ? ", " + p.country : "") + ". Now: " + Math.round(c.temperature_2m) + "°F (feels " + Math.round(c.apparent_temperature) + "°F), " + (CODES[c.weather_code] || "—") + ", wind " + Math.round(c.wind_speed_10m) + " mph.";
+    const d = w.daily || {};
+    (d.time || []).forEach((t, i) => { out += "\n" + t + ": " + (CODES[d.weather_code[i]] || "—") + ", high " + Math.round(d.temperature_2m_max[i]) + "°F, low " + Math.round(d.temperature_2m_min[i]) + "°F, rain chance " + d.precipitation_probability_max[i] + "%"; });
+    return out;
+  }
+
+  /* ================= memory ================= */
+  function memoryText() {
+    const mem = N.store.get("memory", []);
+    return mem.length ? "\n\nThings the user asked you to remember about them:\n- " + mem.join("\n- ") : "";
+  }
+  function handleMemory(text) {
+    const t = (text || "").trim();
+    let m = t.match(/^(?:please\s+)?remember(?:\s+that)?\s+(.{3,300})$/i);
+    if (m) {
+      const mem = N.store.get("memory", []);
+      mem.push(m[1].replace(/[.!]+$/, ""));
+      N.store.set("memory", mem.slice(-50));
+      const cm = m[1].match(/\bi (?:live|am) in ([a-z .'-]{2,40}?)(?:\s+(?:and|but|with)\b|[,.!]|$)/i);
+      if (cm) N.store.set("city", cm[1].trim());
+      return "saved";
+    }
+    if (/^(?:please\s+)?forget (?:everything|all|it all|what you remember)/i.test(t)) { N.store.set("memory", []); return "cleared"; }
+    return null;
+  }
 
   async function generate() {
     let { key, model } = splitEngine(engSel.value);
@@ -2519,8 +2706,8 @@ window.NOVA.config = {
     const prevUser = cur.messages[cur.messages.length - 1];
     step("Reading your message");
     if (prevUser && prevUser.files && prevUser.files.length) step("Reading " + prevUser.files.length + " file" + (prevUser.files.length > 1 ? "s" : ""), prevUser.files.map((f) => f.name).join(", "));
-    step("Thinking");
-    let fencesSeen = 0, wroteAnswer = false;
+    let fencesSeen = 0, wroteAnswer = false, searchNote = "";
+    const sq = !inClaudeApp && prevUser ? searchQuery(prevUser.content) : null;
     if (appSwap) am.via = appSwap;
     cur.messages.push(am);
     liveRoom = true;
@@ -2531,7 +2718,34 @@ window.NOVA.config = {
     setBusy(true);
     const status = (t) => { $("#engStatus").textContent = t; };
     try {
-      const history = cur.messages.slice(0, -1).filter((m) => !m.error || m.content);
+      let history = cur.messages.slice(0, -1).filter((m) => !m.error || m.content);
+      if (sq) {
+        step("Searching the web", sq);
+        let results = [];
+        try { results = await webSearch(sq, ac.signal); } catch (er) { if (er && er.name === "AbortError") throw er; }
+        if (results.length) {
+          step("Reading " + results.length + " source" + (results.length > 1 ? "s" : ""), results.map((r) => r.title.replace(/ \(.*\)$/, "")).join(", "));
+          am.sources = results.map((r) => ({ title: r.title, url: r.url }));
+          searchNote = "\n\n[Web search results for \"" + sq + "\" — use them to answer, cite them as [1], [2] etc., and say if they don't cover the question]\n" +
+            results.map((r, i) => "[" + (i + 1) + "] " + r.title + " — " + r.url + "\n" + r.text).join("\n\n");
+          const last = history[history.length - 1];
+          history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + searchNote })]);
+        } else step("No results found", "answering from what NOVA knows");
+      }
+      // weather (Open-Meteo, free, no key)
+      const wq = !inClaudeApp && prevUser ? weatherPlace(prevUser.content) : null;
+      if (wq) {
+        step("Checking the weather", wq);
+        try {
+          const w = await getWeather(wq, ac.signal);
+          if (w) {
+            am.sources = (am.sources || []).concat([{ title: "Open-Meteo weather", url: "https://open-meteo.com/" }]);
+            const last = history[history.length - 1];
+            history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + "\n\n[Live weather data — use it]\n" + w })]);
+          }
+        } catch (er) { if (er && er.name === "AbortError") throw er; }
+      }
+      step("Thinking");
       // let the AI hear audio and video when the free account can transcribe it
       const lastFiles = lastUserFiles(history).filter((r) => r.kind === "audio" || r.kind === "video");
       if (lastFiles.length && key !== "gemini" && window.puter && puter.auth && puter.auth.isSignedIn && puter.auth.isSignedIn()) {
@@ -2549,7 +2763,9 @@ window.NOVA.config = {
           am.model = realModel;
         }
       };
-      for await (const chunk of withFallback(chainFor(engineValue), history, ac.signal, status, { system: N.settings().system + CAPS, onAnswered }, onSwitch)) {
+      const memDid = prevUser ? handleMemory(prevUser.content) : null;
+      if (memDid) step(memDid === "saved" ? "Saving to memory" : "Clearing memory");
+      for await (const chunk of withFallback(chainFor(engineValue), history, ac.signal, status, { system: N.settings().system + CAPS + memoryText(), onAnswered }, onSwitch)) {
         am.content += chunk;
         if (!wroteAnswer && am.content.trim()) { wroteAnswer = true; step("Writing the answer"); }
         // every new ``` block is a file or code being created
@@ -2607,6 +2823,32 @@ window.NOVA.config = {
     generate();
   }
 
+  /* ================= voice typing ================= */
+  (function () {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const mic = $("#micBtn");
+    if (!SR || !mic) return;
+    mic.hidden = false;
+    let rec = null;
+    mic.addEventListener("click", () => {
+      if (rec) { rec.stop(); return; }
+      rec = new SR();
+      rec.lang = navigator.language || "en-US";
+      rec.interimResults = true;
+      const start = promptEl.value ? promptEl.value.replace(/\s*$/, " ") : "";
+      rec.onresult = (e) => {
+        let t = "";
+        for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+        promptEl.value = start + t;
+        autosize();
+      };
+      rec.onerror = (e) => { if (e.error === "not-allowed") N.toast("Allow microphone access for this site to use voice typing.", 4500); };
+      rec.onend = () => { rec = null; mic.classList.remove("rec"); };
+      mic.classList.add("rec");
+      try { rec.start(); } catch (e) { rec = null; mic.classList.remove("rec"); }
+    });
+  })();
+
   /* ================= attachments ================= */
   let attached = []; // [{rec, loading}]
   const MAX_FILES = 10;
@@ -2659,7 +2901,15 @@ window.NOVA.config = {
           return;
         }
         const st = genState.get(key) || { status: "idle" };
-        if (st.status !== "done") { box.innerHTML = '<p class="gen-note">NOVA AI makes text and files. Pictures, voice and video aren\'t available.</p>'; return; }
+        if (kind === "video") {
+          if (st.status === "idle" && N.makeVideo) { genState.set(key, { status: "busy" }); N.makeVideo(src).then((r) => { genState.set(key, Object.assign({ status: "done" }, r)); hydrateGen(); }, (er) => { genState.set(key, { status: "error", err: er.message }); hydrateGen(); }); }
+          const now = genState.get(key);
+          if (now.status === "busy") box.innerHTML = '<span class="gen-wait"><span class="spin"></span>Recording your video…</span>';
+          else if (now.status === "error") box.innerHTML = '<p class="gen-note bad">' + esc(now.err) + "</p>";
+          else box.innerHTML = '<div class="gen-media"><video src="' + esc(now.url) + '" controls playsinline></video></div><div class="gen-acts"><button type="button" class="tb-btn primary" data-act="gendl" data-k="' + esc(key) + '">⬇ Download ' + esc(now.ext.toUpperCase()) + "</button></div>";
+          return;
+        }
+        if (st.status !== "done") { box.innerHTML = '<p class="gen-note">NOVA AI can\'t make pictures or voice files yet. Ask for a video or a file instead.</p>'; return; }
         if (st.status === "busy") box.innerHTML = '<span class="gen-wait"><span class="spin"></span>' + (kind === "video" ? "Creating your video… this can take a few minutes." : kind === "voice" ? "Recording…" : "Creating…") + "</span>";
         else if (st.status === "done") {
           const media = kind === "image" ? '<img src="' + esc(st.url) + '" alt="AI image">' : kind === "voice" ? '<audio src="' + esc(st.url) + '" controls></audio>' : '<video src="' + esc(st.url) + '" controls playsinline></video>';
@@ -2722,6 +2972,28 @@ window.NOVA.config = {
     const b = e.target.closest("button[data-act]");
     if (!b) return;
     const act = b.dataset.act;
+    if (act === "preview") {
+      const box = b.closest(".code");
+      let fr = box.querySelector("iframe");
+      if (fr) { fr.remove(); b.textContent = "▶ Run"; return; }
+      fr = document.createElement("iframe");
+      fr.className = "code-run";
+      fr.setAttribute("sandbox", "allow-scripts allow-forms allow-modals");
+      fr.srcdoc = box.querySelector("code").textContent;
+      box.appendChild(fr);
+      b.textContent = "■ Stop";
+      return;
+    }
+    if (act === "speak") {
+      if (speechSynthesis.speaking) { speechSynthesis.cancel(); if (b.dataset.on) { delete b.dataset.on; b.textContent = "🔊 Listen"; return; } }
+      const txt = cur.messages[+b.dataset.i].content.replace(/```[\s\S]*?```/g, " (code) ").replace(/[*_#>`\[\]]/g, "").replace(/\(https?:[^)]+\)/g, "");
+      const u = new SpeechSynthesisUtterance(txt.slice(0, 4000));
+      u.rate = 1.03;
+      u.onend = () => { delete b.dataset.on; b.textContent = "🔊 Listen"; };
+      b.dataset.on = "1"; b.textContent = "⏹ Stop";
+      speechSynthesis.speak(u);
+      return;
+    }
     if (act === "dlcode") {
       const box = b.closest(".code");
       const lang = (box.dataset.lang || "txt").toLowerCase();
@@ -2753,7 +3025,7 @@ window.NOVA.config = {
     if (act === "gendl") {
       const st = genState.get(b.dataset.k);
       const kind = b.dataset.k && b.closest(".gen").dataset.gk;
-      if (st && st.url) downloadUrl(st.url, "nova-" + kind + "." + ({ image: "png", voice: "mp3", video: "mp4" }[kind] || "bin"));
+      if (st && st.url) downloadUrl(st.url, "nova-" + kind + "." + (st.ext || { image: "png", voice: "mp3", video: "mp4" }[kind] || "bin"));
       return;
     }
     if (act === "copy" || act === "studio") {
