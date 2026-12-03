@@ -837,6 +837,11 @@ body.gated .app { filter: blur(6px); pointer-events: none; }
     <h2 id="setTitle">Settings</h2>
 
     <fieldset>
+      <legend>NOVA Turbo (free Groq key from console.groq.com/keys)</legend>
+      <label>Groq API key (saved only in this browser) <input id="s-groq" type="password" placeholder="gsk_…"></label>
+    </fieldset>
+
+    <fieldset>
       <legend>Google Gemini (free key from aistudio.google.com/apikey)</legend>
       <label>API key (saved only in this browser) <input id="s-gkey" type="password" placeholder="AIza…"></label>
       <label>Model <input id="s-gmodel" type="text" placeholder="gemini-flash-latest"></label>
@@ -906,6 +911,13 @@ window.NOVA.config = {
   // "puter" | "gemini" | "demo" | "chrome" | "webllm" | "custom"
   defaultEngine: "novafree",
 
+  // NOVA Turbo: a FREE Groq key (console.groq.com → API Keys, no card) makes NOVA much smarter and very fast
+  // (model openai/gpt-oss-120b). It's shared by everyone using your site: about 1,000 messages a day total on
+  // Groq's free plan, then NOVA falls back to the slower free model automatically. Anyone can see this key in
+  // your site's code; with no card on the Groq account, the worst case is someone uses up your free daily limit.
+  groqKey: "",
+  groqModel: "openai/gpt-oss-120b",
+
   // Defaults for the custom OpenAI-compatible endpoint (Ollama shown).
   customUrl: "http://localhost:11434/v1",
   customModel: "llama3.2",
@@ -972,6 +984,7 @@ window.NOVA.config = {
     customKey: "",
     puterModel: "",
     geminiKey: "",
+    groqKey: "",
     geminiModel: "gemini-flash-latest",
     webllmModel: "Llama-3.2-1B-Instruct-q4f16_1-MLC",
     googleClientId: cfg.googleClientId || "",
@@ -1072,6 +1085,7 @@ window.NOVA.config = {
     $("#s-model").value = s.customModel;
     $("#s-key").value = s.customKey;
     $("#s-gkey").value = s.geminiKey;
+    $("#s-groq").value = s.groqKey || "";
     $("#s-gmodel").value = s.geminiModel;
     $("#s-webllm").value = s.webllmModel;
     N.ui.sync($("#s-webllm"));
@@ -1092,6 +1106,7 @@ window.NOVA.config = {
       customModel: $("#s-model").value.trim() || N.defaults.customModel,
       customKey: $("#s-key").value.trim(),
       geminiKey: $("#s-gkey").value.trim(),
+      groqKey: $("#s-groq").value.trim(),
       geminiModel: $("#s-gmodel").value.trim() || N.defaults.geminiModel,
       webllmModel: $("#s-webllm").value,
       googleClientId: $("#s-gid").value.trim(),
@@ -2455,6 +2470,80 @@ window.NOVA.config = {
     }
     status("NOVA AI is thinking…");
     const messages = [{ role: "system", content: opts.system || N.settings().system }].concat(msgs.map((m) => ({ role: m.role, content: textFor(m) })));
+    // NOVA Turbo (Groq, free key): much smarter + very fast. Falls back to the free model on any problem.
+    const gk = N.settings().groqKey || (N.config && N.config.groqKey) || "";
+    if (gk && Date.now() > (N.store.get("groqPauseUntil", 0) || 0)) {
+      let wrote = false;
+      try {
+        const model = (N.config && N.config.groqModel) || "openai/gpt-oss-120b";
+        const body = { model, stream: true, messages, max_completion_tokens: 8192 };
+        if (/gpt-oss/.test(model)) { body.reasoning_effort = "low"; body.include_reasoning = false; }
+        let r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", signal, headers: { "Content-Type": "application/json", Authorization: "Bearer " + gk }, body: JSON.stringify(body) });
+        if (r.status === 400) { delete body.include_reasoning; delete body.reasoning_effort; r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", signal, headers: { "Content-Type": "application/json", Authorization: "Bearer " + gk }, body: JSON.stringify(body) }); }
+        if (r.ok) {
+          status("NOVA Turbo");
+          for await (const j of sseJson(r)) {
+            const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+            if (d) { wrote = true; yield d; }
+          }
+          if (wrote) return;
+        } else if (r.status === 429) {
+          const ra = parseInt(r.headers.get("retry-after") || "0", 10);
+          N.store.set("groqPauseUntil", Date.now() + Math.min(3600, Math.max(20, ra || 60)) * 1000);
+        } else if (r.status === 401 || r.status === 403) {
+          N.store.set("groqPauseUntil", Date.now() + 600000);
+        }
+      } catch (e) {
+        if (e && e.name === "AbortError") throw e;
+        if (wrote) throw new Error("NOVA Turbo got cut off. Tap Regenerate.");
+      }
+      status("NOVA AI is thinking…");
+    }
+    // NOVA Pro: OVHcloud's keyless public lane — gpt-oss-120b and other big open models, no key, no account.
+    // Limit is per person (per IP) and per model, so NOVA rotates models when one is busy.
+    if (!N.ovhDead) {
+      const OVH = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1";
+      let models = N.store.get("ovhModels", null);
+      if (!models || !models.at || Date.now() - models.at > 86400000) {
+        try {
+          const j = await withTimeout(fetch(OVH + "/models", { signal }).then((r) => r.json()), 4000);
+          const ids = ((j && j.data) || []).map((m) => m.id).filter(Boolean);
+          const rank = (id) => /gpt-oss-120b/i.test(id) ? 0 : /qwen3.*(235|480)|deepseek|kimi|glm/i.test(id) ? 1 : /llama.*70b/i.test(id) ? 2 : /qwen3.*32b|mistral-small|mistral-medium|qwen.*coder.*32/i.test(id) ? 3 : /gpt-oss-20b/i.test(id) ? 4 : 9;
+          const list = ids.filter((id) => rank(id) < 9 && !/embed|whisper|vision|-vl|guard|bge|tts|stable|flux/i.test(id)).sort((a, b) => rank(a) - rank(b));
+          if (list.length) { models = { at: Date.now(), list }; N.store.set("ovhModels", models); }
+        } catch (e) { if (e && e.name === "AbortError") throw e; }
+      }
+      const list = (models && models.list && models.list.length) ? models.list : ["gpt-oss-120b", "Meta-Llama-3_3-70B-Instruct", "gpt-oss-20b"];
+      const busy = N.store.get("ovhBusy", {});
+      for (const model of list.slice(0, 5)) {
+        if ((busy[model] || 0) > Date.now()) continue;
+        const body = { model, stream: true, messages, max_tokens: 6000 };
+        if (/gpt-oss/i.test(model)) body.reasoning_effort = "low";
+        let r;
+        try {
+          r = await fetch(OVH + "/chat/completions", { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        } catch (e) {
+          if (e && e.name === "AbortError") throw e;
+          N.ovhDead = true; // blocked or offline: don't keep trying this visit
+          break;
+        }
+        if (r.status === 429) { busy[model] = Date.now() + 60000; N.store.set("ovhBusy", busy); continue; }
+        if (!r.ok) { busy[model] = Date.now() + 600000; N.store.set("ovhBusy", busy); continue; }
+        status("NOVA Pro · " + model);
+        let wrote = false;
+        try {
+          for await (const j of sseJson(r)) {
+            const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+            if (d) { wrote = true; yield d; }
+          }
+        } catch (e) {
+          if (e && e.name === "AbortError") throw e;
+          if (wrote) throw new Error("NOVA got cut off. Tap Regenerate.");
+        }
+        if (wrote) return;
+      }
+      status("NOVA AI is thinking…");
+    }
     const tries = [
       ["https://text.pollinations.ai/openai/chat/completions", { model: "gpt-oss-20b", stream: true, messages }],
       ["https://text.pollinations.ai/openai", { model: "openai", stream: true, referrer: "nova-ai", messages }]
@@ -2628,7 +2717,8 @@ window.NOVA.config = {
       return s.geminiKey ? ["ok", "Gemini · " + (s.geminiModel || "gemini-flash-latest"), "Uses your free Google Gemini key, saved only in this browser. AI can make mistakes."]
                          : ["warn", "Add a free key in Settings", "Get a free Gemini API key at aistudio.google.com/apikey and paste it in Settings."];
     }
-    if (k === "novafree") return ["ok", "Built in · no sign-in", "NOVA AI is built in: no account, no sign-in. AI can make mistakes."];
+    if (k === "novafree" && (s.groqKey || (N.config && N.config.groqKey))) return ["ok", "NOVA Turbo · gpt-oss-120b", "NOVA Turbo: a bigger, much faster brain. If the free daily limit runs out, NOVA switches to the backup model by itself. AI can make mistakes."];
+    if (k === "novafree") return ["ok", "NOVA Pro · free, no key", "NOVA uses big free AI models (gpt-oss-120b first) with no account or key. If one is busy it switches to the next by itself. AI can make mistakes."];
     if (k === "chrome") {
       const has = !!(self.LanguageModel || (self.ai && self.ai.languageModel));
       return has ? ["ok", "Gemini Nano detected", "Runs on your device with Chrome's built-in Gemini Nano. Nothing leaves your computer."]
@@ -2939,7 +3029,7 @@ window.NOVA.config = {
         if (j.Answer) out.unshift({ title: "Instant answer", url: "https://duckduckgo.com/?q=" + enc, text: String(j.Answer) });
       })()
     ];
-    await Promise.allSettled(jobs.map((p) => withTimeout(p, 8000)));
+    await Promise.allSettled(jobs.map((p) => withTimeout(p, 4000)));
     return out.slice(0, 4);
   }
 
