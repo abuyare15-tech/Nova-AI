@@ -843,13 +843,16 @@ body.has-media #sceneBg { display: none !important; }
 dialog fieldset { min-width: 0; max-width: 100%; }
 .range-row { flex-wrap: wrap; }
 .range-row input[type=search], .range-row input[type=file] { flex: 1 1 140px; min-width: 0; }
-#s-ytq { background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; color: var(--fg); }
+#s-ytq, #s-ytlink { background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; color: var(--fg); }
 .yt-list b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
 
 .yt-picks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; max-height: 230px; overflow: auto; }
 .yt-picks .grp { width: 100%; font-size: 11.5px; color: var(--muted); margin-top: 4px; letter-spacing: .04em; text-transform: uppercase; }
 .yt-picks button { border: 1px solid var(--line2); background: var(--panel); color: var(--fg); border-radius: 999px; padding: 6px 11px; font-size: 12.5px; }
 .yt-picks button.on { border-color: var(--accent); background: rgba(var(--a-rgb), .25); box-shadow: 0 0 10px rgba(var(--a-rgb), .5); }
+/* iPhone home-screen app: keep the top bar (menu + Settings) below the clock / notch */
+.top { padding-top: max(10px, env(safe-area-inset-top, 0px)); min-height: calc(54px + env(safe-area-inset-top, 0px)); }
+#ytMini { top: calc(62px + env(safe-area-inset-top, 0px)); }
 
 </style>
 </head>
@@ -1000,6 +1003,7 @@ dialog fieldset { min-width: 0; max-width: 100%; }
           <option value="phonk mix 1 hour">⏱️ 1-hour phonk mixes</option>
         </select></label>
         <div class="range-row"><input id="s-ytq" type="search" placeholder="Or search any song / artist…"><button type="button" class="ghost-btn" id="s-ytgo">Find songs</button></div>
+        <div class="range-row"><input id="s-ytlink" type="search" placeholder="Or paste a YouTube link to play it…"><button type="button" class="ghost-btn" id="s-ytplay">▶ Play</button></div>
         <div class="yt-list" id="ytList"></div>
       </div>
       <label>Volume</label>
@@ -3439,10 +3443,22 @@ window.NOVA.config = {
       const j = await (await fetch(h + "/search?filter=videos&q=" + enc, { signal })).json();
       return ((j && j.items) || []).filter((v) => v.url).map((v) => ({ id: (v.url.match(/v=([\w-]{11})/) || [])[1], title: v.title, author: v.uploaderName, len: fmtLen(v.duration), views: v.views, desc: (v.shortDescription || "").slice(0, 160) })).filter((v) => v.id);
     }));
+    // backup: read YouTube's own results page through free CORS proxies
+    const ytPage = "https://www.youtube.com/results?sp=EgIQAQ%253D%253D&search_query=" + enc;
+    const parseYT = (html) => {
+      const out = [], seen = {};
+      const re = /"videoRenderer":\{"videoId":"([\w-]{11})"[\s\S]{0,1500}?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"[\s\S]{0,2500}?"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"(?:[\s\S]{0,1500}?"lengthText":\{[^}]*?"simpleText":"([\d:]+)")?/g;
+      let m; while ((m = re.exec(html)) && out.length < 8) { if (seen[m[1]]) continue; seen[m[1]] = 1; const un = (x) => { try { return JSON.parse('"' + x + '"'); } catch (e) { return x; } }; out.push({ id: m[1], title: un(m[2]), author: un(m[3]), len: m[4] || "" }); }
+      return out;
+    };
+    [["https://api.allorigins.win/raw?url=", true], ["https://corsproxy.io/?url=", true], ["https://api.codetabs.com/v1/proxy/?quest=", false]].forEach(([px, encode]) => tries.push(async () => {
+      const r = await fetch(px + (encode ? encodeURIComponent(ytPage) : ytPage), { signal });
+      return parseYT(await r.text());
+    }));
     // race them: first mirror that gives results wins
     return new Promise((resolve) => {
       let left = tries.length, done = false;
-      tries.forEach((fn) => withTimeout(fn(), 7000).then((r) => { if (!done && r.length) { done = true; resolve(r.slice(0, 6)); } }).catch(() => {}).finally(() => { if (--left === 0 && !done) resolve([]); }));
+      tries.forEach((fn) => withTimeout(fn(), 9000).then((r) => { if (!done && r.length) { done = true; resolve(r.slice(0, 6)); } }).catch(() => {}).finally(() => { if (--left === 0 && !done) resolve([]); }));
     });
   }
 
@@ -4647,6 +4663,16 @@ window.NOVA.config = {
   });
   const sYtType = $("#s-yttype");
   sYtType && sYtType.addEventListener("change", () => { N.store.set(KEY, Object.assign(get(), { ytType: sYtType.value, ytQueue: [], ytIdx: 0 })); ytListRender(sYtType.value); });
+  $("#s-ytplay") && $("#s-ytplay").addEventListener("click", () => {
+    const v = ($("#s-ytlink").value || "").trim(), m = v.match(/(?:youtu\.be\/|v=|shorts\/|embed\/|live\/)([\w-]{11})/) || v.match(/^([\w-]{11})$/);
+    if (!m) { $("#s-ytlink").value = ""; $("#s-ytlink").placeholder = "That isn't a YouTube link. Copy it from YouTube → Share → Copy link"; return; }
+    const t2 = get(), q = (t2.ytQueue || []).filter((x) => x.id !== m[1]);
+    q.unshift({ id: m[1], title: "Your song", author: "" });
+    N.store.set(KEY, Object.assign(t2, { sound: "yt", ytQueue: q, ytIdx: 0 }));
+    if (sSound) { sSound.value = "yt"; N.ui && N.ui.sync(sSound); }
+    startSound(); greet(); updateNP();
+    fetch("https://noembed.com/embed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + m[1])).then((r) => r.json()).then((o) => { if (o && o.title) { const t3 = get(); if (t3.ytQueue[0] && t3.ytQueue[0].id === m[1]) { t3.ytQueue[0].title = o.title; N.store.set(KEY, t3); } const el = $("#ytmTitle"); if (el) el.textContent = o.title; } }).catch(() => {});
+  });
   $("#s-ytgo") && $("#s-ytgo").addEventListener("click", () => { const q = $("#s-ytq").value.trim() || (sYtType && sYtType.value) || "phonk"; ytListRender(q); });
   sVol && sVol.addEventListener("input", () => save({ vol: +sVol.value }));
   const sFile = $("#s-bgfile"), sNote = $("#s-bgnote");
