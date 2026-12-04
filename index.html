@@ -846,6 +846,11 @@ dialog fieldset { min-width: 0; max-width: 100%; }
 #s-ytq { background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; color: var(--fg); }
 .yt-list b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
 
+.yt-picks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; max-height: 230px; overflow: auto; }
+.yt-picks .grp { width: 100%; font-size: 11.5px; color: var(--muted); margin-top: 4px; letter-spacing: .04em; text-transform: uppercase; }
+.yt-picks button { border: 1px solid var(--line2); background: var(--panel); color: var(--fg); border-radius: 999px; padding: 6px 11px; font-size: 12.5px; }
+.yt-picks button.on { border-color: var(--accent); background: rgba(var(--a-rgb), .25); box-shadow: 0 0 10px rgba(var(--a-rgb), .5); }
+
 </style>
 </head>
 <body>
@@ -893,7 +898,7 @@ dialog fieldset { min-width: 0; max-width: 100%; }
           <div class="orb-wrap"><canvas id="beatRing" aria-hidden="true"></canvas><div class="orb" aria-hidden="true"></div><div class="me-pic" id="mePic" hidden></div></div>
           <h1 id="heroTitle">What would you like to work on today?</h1>
           <div class="hero-sub" id="heroSub" hidden>What would you like to work on today?</div>
-          <div class="np" id="nowPlaying" hidden><span id="npLabel">🎵</span><button type="button" id="npToggle">Pause</button></div>
+          <div class="np" id="nowPlaying" hidden><span id="npLabel">🎵</span><button type="button" id="npToggle">Pause</button><button type="button" id="npSongs">🎵 Songs</button></div>
           <p>Ask anything, attach any file, and get answers and files back. No sign-in needed.</p>
           <div class="chips" id="chips"></div>
         </div>
@@ -976,6 +981,8 @@ dialog fieldset { min-width: 0; max-width: 100%; }
         <option value="spacey">🌌 Space hum</option>
       </select></label>
       <div id="ytBox" hidden>
+        <label>Popular phonk (tap one to play it)</label>
+        <div class="yt-picks" id="ytPicks"></div>
         <label>Phonk type <select id="s-yttype">
           <option value="drift phonk">🏎️ Drift phonk</option>
           <option value="brazilian phonk">🇧🇷 Brazilian phonk</option>
@@ -4467,6 +4474,7 @@ window.NOVA.config = {
     np.hidden = s === "off";
     $("#npLabel").textContent = (NAMES[s] || "") + (playing ? " · playing" : " · tap to play");
     $("#npToggle").textContent = playing ? "Pause" : "Play";
+    const ns = $("#npSongs"); if (ns) ns.hidden = !/phonk|yt/.test(s);
   }
   $("#npToggle") && $("#npToggle").addEventListener("click", () => { if (playing) stopSound(); else startSound(); });
   // phones only allow sound after a tap: start on the first tap
@@ -4535,7 +4543,7 @@ window.NOVA.config = {
   }
   async function ytFind(q) {
     if (!N.ytSearch) return [];
-    try { return await N.ytSearch(q + (/(phonk|funk|montagem)/i.test(q) ? "" : " phonk")); } catch (e) { return []; }
+    try { return await N.ytSearch(/(phonk|funk|montagem|automotivo| - )/i.test(q) ? q : q + " phonk"); } catch (e) { return []; }
   }
   async function ytPlay() {
     let t = get();
@@ -4559,6 +4567,31 @@ window.NOVA.config = {
   function ytStop() { try { ytPlayer && ytPlayer.stopVideo && ytPlayer.stopVideo(); } catch (e) {} ytOn = false; const m = $("#ytMini"); if (m) m.hidden = true; }
   $("#ytmNext") && $("#ytmNext").addEventListener("click", ytNext);
   $("#ytmClose") && $("#ytmClose").addEventListener("click", () => { stopSound(); });
+  // popular phonk, played by searching YouTube for the name (top result)
+  const PICKS = [
+    ["🇧🇷 Montagem / Brazilian", ["Montagem Raya Tiki", "Montagem Coral", "Montagem Tomada", "Montagem Xonada", "Passo Bem Solto - ATLXS", "Brodyaga Funk - Eternxlkz", "No Batidão - ZXKAI", "Slay! - Eternxlkz", "Funk Universo", "Automotivo Bibi Fogosa", "Sequência Feiticeira", "Montagem Mysterious Game"]],
+    ["🏎️ Drift", ["Murder In My Mind - Kordhell", "Live Another Day - Kordhell", "Close Eyes - DVRST", "Metamorphosis - INTERWORLD", "Rapture - INTERWORLD", "Sahara - Hensonn", "Neon Blade - MoonDeity", "Rave - Dxrk", "Avoid Me - KUTE", "Override - KSLV Noh"]],
+    ["🌙 Chill / slowed", ["Memory Reboot - VØJ Narvent", "Fainted - Narvent", "Lovely Bastards - ZWE1HVNDXR", "Shadow - ONIMXRU", "Phonky Town - PlayaPhonk", "Why Not - Ghostface Playa"]],
+    ["😈 Aggressive / gym", ["Murder Plot - Kordhell", "Scopin - Kordhell", "Gigachad phonk", "Aggressive phonk gym mix", "Sigma phonk mix"]]
+  ];
+  function renderPicks() {
+    const box = $("#ytPicks"); if (!box || box.dataset.done) return; box.dataset.done = "1";
+    PICKS.forEach(([grp, songs]) => {
+      const g = document.createElement("div"); g.className = "grp"; g.textContent = grp; box.appendChild(g);
+      songs.forEach((name) => { const b = document.createElement("button"); b.type = "button"; b.textContent = name.split(" - ")[0]; b.title = name;
+        b.addEventListener("click", async () => {
+          box.querySelectorAll("button").forEach((x) => x.classList.remove("on")); b.classList.add("on");
+          const old = b.textContent; b.textContent = "⏳ " + old;
+          const list = await ytFind(name);
+          b.textContent = old;
+          if (!list.length) { b.textContent = old + " (busy, try again)"; return; }
+          N.store.set(KEY, Object.assign(get(), { sound: "yt", ytQueue: list.map((v) => ({ id: v.id, title: v.title, author: v.author })), ytIdx: 0 }));
+          if (sSound) { sSound.value = "yt"; N.ui && N.ui.sync(sSound); }
+          startSound(); greet(); updateNP();
+        });
+        box.appendChild(b); });
+    });
+  }
   async function ytListRender(q) {
     const box = $("#ytList"); if (!box) return;
     box.innerHTML = '<small class="muted">Searching YouTube…</small>';
@@ -4606,7 +4639,12 @@ window.NOVA.config = {
   };
   sScene && sScene.addEventListener("change", () => save({ scene: sScene.value }));
   sSound && sSound.addEventListener("change", () => { save({ sound: sSound.value }); ytBoxShow(); greet(); });
-  const ytBoxShow = () => { const b = $("#ytBox"); if (b) b.hidden = get().sound !== "yt"; };
+  const ytBoxShow = () => { const b = $("#ytBox"); if (b) { b.hidden = get().sound !== "yt"; if (!b.hidden) renderPicks(); } };
+  $("#npSongs") && $("#npSongs").addEventListener("click", () => {
+    if (get().sound !== "yt") N.store.set(KEY, Object.assign(get(), { sound: "yt" }));
+    N.openSettings();
+    setTimeout(() => { const b = $("#ytBox"); if (b) { b.hidden = false; renderPicks(); b.scrollIntoView({ block: "start", behavior: "smooth" }); } }, 150);
+  });
   const sYtType = $("#s-yttype");
   sYtType && sYtType.addEventListener("change", () => { N.store.set(KEY, Object.assign(get(), { ytType: sYtType.value, ytQueue: [], ytIdx: 0 })); ytListRender(sYtType.value); });
   $("#s-ytgo") && $("#s-ytgo").addEventListener("click", () => { const q = $("#s-ytq").value.trim() || (sYtType && sYtType.value) || "phonk"; ytListRender(q); });
