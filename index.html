@@ -858,6 +858,18 @@ dialog fieldset { min-width: 0; max-width: 100%; }
   .top { padding-top: calc(env(safe-area-inset-top, 0px) + 12px); min-height: calc(60px + env(safe-area-inset-top, 0px)); background: var(--bg); position: sticky; top: 0; z-index: 30; }
   body.has-scene .top { background: rgba(var(--bg-rgb), .92); }
 }
+/* mini player: a small spinning record instead of a video box (tap it for the controls) */
+#ytMini { width: 58px; height: 58px; border-radius: 50%; padding: 0; overflow: hidden; border: 2px solid rgba(var(--a-rgb), .9); box-shadow: 0 0 0 calc(var(--beat) * 4px) rgba(var(--a-rgb), .6), 0 0 calc(12px + var(--beat) * 30px) rgba(var(--a-rgb), .7); animation: vinyl 4s linear infinite; cursor: pointer; }
+#ytMini #ytFrame, #ytMini #ytFrame iframe, #ytMini iframe { width: 104px !important; height: 58px !important; margin-left: -23px; pointer-events: none; }
+#ytMini .ytm-bar { display: none; }
+#ytMini::after { content: ""; position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; background: var(--bg); border: 2px solid rgba(var(--a-rgb), .9); }
+#ytMini.open { width: 210px; height: auto; border-radius: 14px; animation: none; }
+#ytMini.open::after { display: none; }
+#ytMini.open #ytFrame, #ytMini.open iframe { width: 210px !important; height: 118px !important; margin: 0; }
+#ytMini { top: calc(70px + env(safe-area-inset-top, 0px)); }
+#ytMini.open .ytm-bar { display: flex; padding: 10px; font-size: 12.5px; }
+@keyframes vinyl { to { transform: rotate(360deg); } }
+.np button { white-space: nowrap; } .np { flex-wrap: wrap; }
 
 </style>
 </head>
@@ -4586,8 +4598,9 @@ window.NOVA.config = {
   }
   function ytNext() { const t = get(); N.store.set(KEY, Object.assign(t, { ytIdx: (t.ytIdx + 1) % Math.max(1, t.ytQueue.length) })); ytPlay(); }
   function ytStop() { try { ytPlayer && ytPlayer.stopVideo && ytPlayer.stopVideo(); } catch (e) {} ytOn = false; const m = $("#ytMini"); if (m) m.hidden = true; }
-  $("#ytmNext") && $("#ytmNext").addEventListener("click", ytNext);
-  $("#ytmClose") && $("#ytmClose").addEventListener("click", () => { stopSound(); });
+  $("#ytmNext") && $("#ytmNext").addEventListener("click", (e) => { e.stopPropagation(); ytNext(); });
+  $("#ytMini") && $("#ytMini").addEventListener("click", (e) => { if (e.target.closest("button")) return; $("#ytMini").classList.toggle("open"); });
+  $("#ytmClose") && $("#ytmClose").addEventListener("click", (e) => { e.stopPropagation(); $("#ytMini").classList.remove("open"); stopSound(); });
   // popular phonk, played by searching YouTube for the name (top result)
   const PICKS = [
     ["🇧🇷 Montagem / Brazilian", ["Montagem Raya Tiki", "Montagem Coral", "Montagem Tomada", "Montagem Xonada", "Passo Bem Solto - ATLXS", "Brodyaga Funk - Eternxlkz", "No Batidão - ZXKAI", "Slay! - Eternxlkz", "Funk Universo", "Automotivo Bibi Fogosa", "Sequência Feiticeira", "Montagem Mysterious Game"]],
