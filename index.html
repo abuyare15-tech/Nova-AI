@@ -853,6 +853,11 @@ dialog fieldset { min-width: 0; max-width: 100%; }
 /* iPhone home-screen app: keep the top bar (menu + Settings) below the clock / notch */
 .top { padding-top: max(10px, env(safe-area-inset-top, 0px)); min-height: calc(54px + env(safe-area-inset-top, 0px)); }
 #ytMini { top: calc(62px + env(safe-area-inset-top, 0px)); }
+/* iPhone: a little more space under the clock, and a solid bar behind it so nothing fades */
+@supports (padding-top: env(safe-area-inset-top)) {
+  .top { padding-top: calc(env(safe-area-inset-top, 0px) + 12px); min-height: calc(60px + env(safe-area-inset-top, 0px)); background: var(--bg); position: sticky; top: 0; z-index: 30; }
+  body.has-scene .top { background: rgba(var(--bg-rgb), .92); }
+}
 
 </style>
 </head>
