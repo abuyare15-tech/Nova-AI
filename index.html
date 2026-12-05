@@ -886,12 +886,24 @@ dialog fieldset { min-width: 0; max-width: 100%; }
 .sitecard .sc-t small { white-space: normal; }
 @media (max-width: 480px) { .sitecard .sc-open, .sitecard .sc-copy { flex: 1; text-align: center; } }
 
+/* the record fully covers the YouTube player; the center label shows the song's cover */
+#ytMini .vinyl { position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: repeating-radial-gradient(circle at 50% 50%, #0b0b0f 0 2px, #17171d 2px 4px); box-shadow: inset 0 0 0 2px rgba(255,255,255,.05), inset 0 0 14px rgba(0,0,0,.9); }
+#ytMini .vinyl::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: linear-gradient(135deg, rgba(255,255,255,.18), transparent 40%, transparent 60%, rgba(255,255,255,.08)); }
+#ytMini .vlabel { position: absolute; left: 50%; top: 50%; width: 46%; height: 46%; transform: translate(-50%, -50%); border-radius: 50%; background: var(--accent) center/cover; border: 2px solid rgba(0,0,0,.6); }
+#ytMini .vlabel::after { content: ""; position: absolute; left: 50%; top: 50%; width: 22%; height: 22%; transform: translate(-50%, -50%); border-radius: 50%; background: #06040c; }
+#ytMini::after { display: none; }
+#ytMini.open .vinyl { display: none; }
+#ytWait { display: none; }
+#ytWait.show { display: block; position: fixed; right: 12px; top: calc(138px + env(safe-area-inset-top, 0px)); width: 210px; padding: 10px 12px; border-radius: 14px; background: rgba(var(--bg-rgb), .92); border: 1px solid rgba(var(--a-rgb), .7); color: var(--fg); font-size: 12.5px; line-height: 1.35; box-shadow: 0 0 18px rgba(var(--a-rgb), .4); animation: none; z-index: 41; }
+
 </style>
 </head>
 <body>
 <canvas id="sceneBg" aria-hidden="true"></canvas>
 <div id="bgMedia" aria-hidden="true"></div>
-<div id="ytMini" hidden><div id="ytFrame"></div><div class="ytm-bar"><span id="ytmTitle">Phonk</span><button type="button" id="ytmNext" aria-label="Next song">⏭</button><button type="button" id="ytmClose" aria-label="Stop">✕</button></div></div>
+<div class="ytm-wait" id="ytWait">🎧 If an ad plays first, please wait. Your song starts right after.</div>
+<div id="ytMini" hidden><div id="ytFrame"></div><div class="vinyl" aria-hidden="true"><div class="vlabel" id="vLabel"></div></div><div class="ytm-bar"><span id="ytmTitle">Phonk</span><button type="button" id="ytmNext" aria-label="Next song">⏭</button><button type="button" id="ytmClose" aria-label="Stop">✕</button></div></div>
 <div class="app" id="app">
 
   <!-- ============ SIDEBAR ============ -->
@@ -1043,8 +1055,10 @@ dialog fieldset { min-width: 0; max-width: 100%; }
     </fieldset>
 
     <fieldset>
-      <legend>NOVA Turbo (free Groq key from console.groq.com/keys)</legend>
-      <label>Groq API key (saved only in this browser) <input id="s-groq" type="password" placeholder="gsk_…"></label>
+      <legend>NOVA's free model ladder (no keys needed)</legend>
+      <p class="muted" style="margin:0 0 8px;font-size:13px">NOVA uses the strongest free model first and moves down when one is busy, ending at the original model. Each person gets their own free limit.</p>
+      <div class="range-row"><button type="button" class="ghost-btn" id="s-ladder">Show the model ladder</button></div>
+      <div id="ladderOut" class="muted" style="font-size:12.5px;white-space:pre-line"></div>
     </fieldset>
 
     <fieldset>
@@ -1122,6 +1136,9 @@ window.NOVA.config = {
   // Groq's free plan, then NOVA falls back to the slower free model automatically. Anyone can see this key in
   // your site's code; with no card on the Groq account, the worst case is someone uses up your free daily limit.
   groqKey: "",
+  // Optional shared free keys for EVERYONE who uses your site (e.g. { gemini: "AIza…", openrouter: "sk-or-…" }).
+  // Anyone can read keys put here, so only use free accounts with no card attached.
+  freeKeys: {},
   groqModel: "openai/gpt-oss-120b",
 
   // Defaults for the custom OpenAI-compatible endpoint (Ollama shown).
@@ -1192,6 +1209,9 @@ window.NOVA.config = {
     puterModel: "",
     geminiKey: "",
     groqKey: "",
+    openrouterKey: "",
+    cerebrasKey: "",
+    mistralKey: "",
     geminiModel: "gemini-flash-latest",
     webllmModel: "Llama-3.2-1B-Instruct-q4f16_1-MLC",
     googleClientId: cfg.googleClientId || "",
@@ -1292,7 +1312,7 @@ window.NOVA.config = {
     $("#s-model").value = s.customModel;
     $("#s-key").value = s.customKey;
     $("#s-gkey").value = s.geminiKey;
-    $("#s-groq").value = s.groqKey || "";
+
     $("#s-gmodel").value = s.geminiModel;
     $("#s-webllm").value = s.webllmModel;
     N.ui.sync($("#s-webllm"));
@@ -1313,7 +1333,7 @@ window.NOVA.config = {
       customModel: $("#s-model").value.trim() || N.defaults.customModel,
       customKey: $("#s-key").value.trim(),
       geminiKey: $("#s-gkey").value.trim(),
-      groqKey: $("#s-groq").value.trim(),
+
       geminiModel: $("#s-gmodel").value.trim() || N.defaults.geminiModel,
       webllmModel: $("#s-webllm").value,
       googleClientId: $("#s-gid").value.trim(),
@@ -3070,6 +3090,156 @@ window.NOVA.config = {
   }
 
   /* ---- NOVA Free: no account, no key (Pollinations' open endpoint). Backup when nothing else is signed in. ---- */
+  /* ---------------- free model ladder ----------------
+     Providers with a free daily allowance. Keys are free (no card) and are saved only on this device
+     in Settings, or the site owner can put shared keys in config.js. OVH and Pollinations need no key. */
+  const fk = (id) => (N.store.get("freekeys", {}) || {})[id] || "";
+  function genScore(m) {
+    m = String(m);
+    if (/embed|rerank|tts|whisper|speech|audio|guard|moderation|ocr|image|vision-only|flux|stable|sdxl|bge|e5-|clip|parakeet|safety|reward/i.test(m)) return -1;
+    if (/deepseek.*(r1|v3|chat)|qwen3.*(235|480)|qwen3?-?max|kimi|glm-4\.[5-9]|glm-[5-9]|llama-4-maverick|gpt-4\.1|gpt-4o(?!-mini)|gpt-5|mistral-large|command-a|nemotron.*ultra|o3|o4/i.test(m)) return 82;
+    if (/gpt-oss-120b|llama.*(70b|405b)|qwen.*(30|32|72)b|gemma.*27b|gemma-4|nemotron.*super|mistral-medium|command-r-plus|llama-4-scout/i.test(m)) return 72;
+    if (/gpt-oss-20b|qwen|llama|mistral|gemma|phi|command|nemotron|granite/i.test(m)) return 52;
+    return -1;
+  }
+  const PROVIDERS = [
+    { id: "gemini", name: "Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", key: (s) => s.geminiKey,
+      score: (m) => { if (!/gemini|gemma/i.test(m) || /embed|tts|image|live|audio|vision|aqa|learnlm|robotics|computer/i.test(m)) return -1;
+        const v = parseFloat((m.match(/(\d+(?:\.\d+)?)/) || [0, 0])[1]) || 0;
+        if (/gemma/i.test(m)) return 50 + v; if (/lite/i.test(m)) return 64 + v; if (/flash/i.test(m)) return 84 + v; if (/pro|ultra/i.test(m)) return 90 + v; return 80 + v; } },
+    { id: "openrouter", name: "OpenRouter", base: "https://openrouter.ai/api/v1", key: (s) => fk("openrouter") || s.openrouterKey, extraHeaders: { "HTTP-Referer": "https://abuyare15-tech.github.io/Nova-AI/", "X-Title": "NOVA AI" },
+      score: (m) => { if (!/:free$/.test(m)) return -1; return /deepseek.*(r1|v3|chat)|qwen3.*(235|480)|kimi|glm-4|llama-4-maverick/i.test(m) ? 86 : /gpt-oss-120b|llama.*70b|qwen3.*(30|32)b|mistral-(small|medium)|gemma-[34].*27b|gemma-4/i.test(m) ? 74 : 60; } },
+    { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", key: (s) => fk("groq") || s.groqKey,
+      score: (m) => /whisper|tts|guard|playai|orpheus|prompt-guard/i.test(m) ? -1 : /kimi|gpt-oss-120b|qwen3.*(235|32b)|deepseek|llama-4-maverick/i.test(m) ? 78 : /llama.*70b|qwen/i.test(m) ? 70 : /gpt-oss-20b/i.test(m) ? 55 : 50 },
+    { id: "cerebras", name: "Cerebras", base: "https://api.cerebras.ai/v1", key: (s) => fk("cerebras") || s.cerebrasKey,
+      score: (m) => /qwen-?3.*235|gpt-oss-120b|glm|deepseek/i.test(m) ? 77 : /llama.*70b|qwen/i.test(m) ? 69 : 52 },
+    { id: "mistral", name: "Mistral", base: "https://api.mistral.ai/v1", key: (s) => fk("mistral") || s.mistralKey,
+      score: (m) => /embed|moderation|ocr|voxtral|pixtral/i.test(m) ? -1 : /mistral-large|magistral-medium/i.test(m) ? 80 : /mistral-medium/i.test(m) ? 72 : /small|codestral|devstral/i.test(m) ? 58 : -1 },
+    { id: "github", name: "GitHub Models", base: "https://models.github.ai/inference", key: () => fk("github"), score: genScore, noList: true,
+      fallbackModels: ["openai/gpt-4.1", "openai/gpt-4o", "deepseek/DeepSeek-R1", "meta/Llama-3.3-70B-Instruct", "openai/gpt-4.1-mini"] },
+    { id: "huggingface", name: "Hugging Face", base: "https://router.huggingface.co/v1", key: () => fk("huggingface"), score: genScore,
+      fallbackModels: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-235B-A22B", "openai/gpt-oss-120b", "meta-llama/Llama-3.3-70B-Instruct"] },
+    { id: "nvidia", name: "NVIDIA", base: "https://integrate.api.nvidia.com/v1", key: () => fk("nvidia"), score: genScore,
+      fallbackModels: ["deepseek-ai/deepseek-r1", "qwen/qwen3-235b-a22b", "openai/gpt-oss-120b", "meta/llama-3.3-70b-instruct"] },
+    { id: "sambanova", name: "SambaNova", base: "https://api.sambanova.ai/v1", key: () => fk("sambanova"), score: genScore,
+      fallbackModels: ["DeepSeek-V3-0324", "Meta-Llama-3.3-70B-Instruct", "gpt-oss-120b"] },
+    { id: "cohere", name: "Cohere", base: "https://api.cohere.ai/compatibility/v1", key: () => fk("cohere"), score: genScore, noList: true,
+      fallbackModels: ["command-a-03-2025", "command-r-plus"] },
+    { id: "requesty", name: "Requesty", base: "https://router.requesty.ai/v1", key: () => fk("requesty"), score: (m) => genScore(m) - 1,
+      fallbackModels: ["google/gemini-2.5-flash", "deepseek/deepseek-chat"] },
+    { id: "scaleway", name: "Scaleway", base: "https://api.scaleway.ai/v1", key: () => fk("scaleway"), score: genScore,
+      fallbackModels: ["gpt-oss-120b", "llama-3.3-70b-instruct", "qwen3-235b-a22b-instruct-2507"] },
+    { id: "ollama", name: "Ollama Cloud", base: "https://ollama.com/v1", key: () => fk("ollama"), score: genScore,
+      fallbackModels: ["gpt-oss:120b", "deepseek-v3.1:671b", "qwen3-coder:480b"] },
+    { id: "cloudflare", name: "Cloudflare", baseFor: (k) => "https://api.cloudflare.com/client/v4/accounts/" + encodeURIComponent(String(k).split(":")[0]) + "/ai/v1", authFor: (k) => String(k).split(":").slice(1).join(":"), key: () => fk("cloudflare"), score: genScore, noList: true,
+      fallbackModels: ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/qwen/qwq-32b"] },
+    { id: "kilo", name: "NOVA Kilo", base: "https://ai-gateway.kilo.ai/api/v1", key: () => "none", noAuth: true,
+      score: (m) => { if (!/(:free$|\/free$|-free\b|kilo-auto)/i.test(m)) return -1; const g = genScore(m.replace(/:free$/, "")); return /nemotron.*ultra/i.test(m) ? 86 : g < 0 ? (/kilo-auto/i.test(m) ? 60 : 55) : g + 1; },
+      fallbackModels: ["kilo-auto/free"] },
+    { id: "ollamafree", name: "NOVA Cloud", base: "https://ollama.com/v1", key: () => "none", noAuth: true, score: genScore, noList: true,
+      fallbackModels: ["gpt-oss:120b", "kimi-k2:1t", "glm-4.7"] },
+    { id: "ovh", name: "NOVA Pro", base: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", key: () => "none",
+      score: (m) => /embed|whisper|guard|bge|tts|stable|flux|reranker/i.test(m) ? -1 : /qwen3\.?\d*-?(397|480|235)b?/i.test(m) ? 88 : /deepseek|kimi|glm-4\.[5-9]/i.test(m) ? 80 : /gpt-oss-120b/i.test(m) ? 76 : /llama.*70b/i.test(m) ? 66 : /qwen3\.?\d*-?(27|32|30)b|mistral-small|mistral-medium/i.test(m) ? 62 : /gpt-oss-20b/i.test(m) ? 48 : /qwen3\.?\d*-?(9|8)b/i.test(m) ? 40 : -1,
+      fallbackModels: ["Qwen3.5-397B-A17B", "gpt-oss-120b", "Meta-Llama-3_3-70B-Instruct", "Qwen3.8-27B", "gpt-oss-20b"] }
+  ];
+  const prettyModel = (m) => String(m).replace(/^models\//, "").replace(/^[\w-]+\//, "").replace(/:free$/, "").replace(/[-_]/g, " ").replace(/\b(\w)/g, (c) => c.toUpperCase()).replace(/Gpt/g, "GPT").replace(/Oss/g, "OSS").slice(0, 40);
+  function providerKey(p) { const s = N.settings(), ck = (N.config && N.config.freeKeys) || {}; return (p.id === "ovh" || p.noAuth) ? "none" : (p.key(s) || ck[p.id] || (p.id === "groq" && N.config && N.config.groqKey) || ""); }
+  async function providerModels(p, key, signal) {
+    const cacheKey = "models_" + p.id, c = N.store.get(cacheKey, null);
+    if (c && c.at && Date.now() - c.at < 12 * 3600000 && c.list && c.list.length) return c.list;
+    try {
+      if (p.noList) throw new Error("no list");
+      const headers = (p.id === "ovh" || p.noAuth) ? {} : { Authorization: "Bearer " + (p.authFor ? p.authFor(key) : key) };
+      const j = await withTimeout(fetch((p.baseFor ? p.baseFor(key) : p.base) + "/models", { signal, headers }).then((r) => r.ok ? r.json() : null), 5000);
+      const ids = ((j && j.data) || []).map((m) => String(m.id || "").replace(/^models\//, "")).filter(Boolean);
+      const list = ids.map((id) => ({ id, score: p.score(id) })).filter((x) => x.score >= 0).sort((a, b) => b.score - a.score).slice(0, p.id === "ovh" || p.id === "kilo" ? 8 : 6);
+      if (list.length) { N.store.set(cacheKey, { at: Date.now(), list }); return list; }
+    } catch (e) { if (e && e.name === "AbortError") throw e; }
+    return (p.fallbackModels || []).map((id) => ({ id, score: p.score(id) })).filter((x) => x.score >= 0);
+  }
+  async function* freeLadder(messages, signal, status) {
+    const dead = N.ladderDead || (N.ladderDead = {});           // blocked or offline this visit
+    const busy = N.store.get("ladderBusy", {});                  // model -> time it can be tried again
+    // gather every (provider, model) we can use, then sort strongest first
+    const cands = [];
+    await Promise.all(PROVIDERS.map(async (p) => {
+      const key = providerKey(p); if (!key || dead[p.id]) return;
+      const ms = await providerModels(p, key, signal);
+      ms.forEach((m, k) => cands.push({ p, key, model: m.id, score: m.score - k * 0.01 }));
+    }));
+    cands.sort((a, b) => b.score - a.score);
+    for (const c of cands) {
+      const tag = c.p.id + "|" + c.model;
+      if (dead[c.p.id] || (busy[tag] || 0) > Date.now()) continue;
+      const body = { model: c.model, stream: true, messages, max_tokens: 8000 };
+      if (/gpt-oss|gemini-(2\.5|[3-9])|magistral|qwen3|deepseek-r1/i.test(c.model) && c.p.id !== "openrouter" && c.p.id !== "mistral") body.reasoning_effort = "low";
+      const headers = Object.assign({ "Content-Type": "application/json" }, (c.p.id === "ovh" || c.p.noAuth) ? {} : { Authorization: "Bearer " + (c.p.authFor ? c.p.authFor(c.key) : c.key) }, c.p.extraHeaders || {});
+      const base = c.p.baseFor ? c.p.baseFor(c.key) : c.p.base;
+      let r;
+      try { r = await withTimeout(fetch(base + "/chat/completions", { method: "POST", signal, headers, body: JSON.stringify(body) }), 25000); }
+      catch (e) { if (e && e.name === "AbortError") throw e; dead[c.p.id] = true; continue; }
+      if (r.status === 400 && body.reasoning_effort) { delete body.reasoning_effort; try { r = await fetch(base + "/chat/completions", { method: "POST", signal, headers, body: JSON.stringify(body) }); } catch (e) { if (e && e.name === "AbortError") throw e; continue; } }
+      if (!r.ok) {
+        const txt = await r.text().catch(() => "");
+        const daily = /day|daily|quota|exhaust|free-models-per-day|RESOURCE_EXHAUSTED|per_day|credits/i.test(txt);
+        if (r.status === 401 || r.status === 403) dead[c.p.id] = true;
+        busy[tag] = Date.now() + (r.status === 429 ? (daily ? 6 * 3600000 : 60000) : r.status === 402 ? 12 * 3600000 : 10 * 60000);
+        N.store.set("ladderBusy", busy);
+        continue;
+      }
+      status(c.p.name + " · " + prettyModel(c.model));
+      N.lastModel = c.p.name + " · " + prettyModel(c.model);
+      let wrote = false;
+      try {
+        for await (const j of sseJson(r)) {
+          const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+          if (d) { wrote = true; yield d; }
+        }
+      } catch (e) {
+        if (e && e.name === "AbortError") throw e;
+        if (wrote) throw new Error(c.p.name + " got cut off. Tap Regenerate.");
+      }
+      if (wrote) { yield { __done: true }; return; }
+      busy[tag] = Date.now() + 5 * 60000; N.store.set("ladderBusy", busy);
+    }
+    N.lastModel = "NOVA Free";
+  }
+  const KEY_LINKS = { openrouter: ["OpenRouter", "https://openrouter.ai/keys", "sk-or-…"], groq: ["Groq", "https://console.groq.com/keys", "gsk_…"], github: ["GitHub Models", "https://github.com/settings/tokens", "github_pat_… (models permission)"],
+    cerebras: ["Cerebras", "https://cloud.cerebras.ai", "csk-…"], mistral: ["Mistral", "https://console.mistral.ai/api-keys", "key"], huggingface: ["Hugging Face", "https://huggingface.co/settings/tokens", "hf_…"],
+    nvidia: ["NVIDIA", "https://build.nvidia.com", "nvapi-…"], sambanova: ["SambaNova", "https://cloud.sambanova.ai/apis", "key"], cohere: ["Cohere", "https://dashboard.cohere.com/api-keys", "key"],
+    requesty: ["Requesty", "https://app.requesty.ai/api-keys", "key"], scaleway: ["Scaleway", "https://console.scaleway.com/iam/api-keys", "secret key"], ollama: ["Ollama Cloud", "https://ollama.com/settings/keys", "key"],
+    cloudflare: ["Cloudflare", "https://dash.cloudflare.com/profile/api-tokens", "ACCOUNT_ID:API_TOKEN"] };
+  (function renderKeyBoxes() {
+    const box = document.getElementById("freeKeyBoxes"); if (!box) return;
+    const st = N.settings(), cur = N.store.get("freekeys", {}) || {};
+    if (!cur.groq && st.groqKey) cur.groq = st.groqKey;
+    Object.keys(KEY_LINKS).forEach((id) => {
+      const [name, url, ph] = KEY_LINKS[id];
+      const lab = document.createElement("label");
+      lab.innerHTML = '<span></span> · <a target="_blank" rel="noopener">get free key</a> <input type="password" autocomplete="off">';
+      lab.querySelector("span").textContent = name; lab.querySelector("a").href = url;
+      const inp = lab.querySelector("input"); inp.placeholder = ph; inp.value = cur[id] || ""; inp.dataset.prov = id;
+      inp.addEventListener("input", () => { const k = N.store.get("freekeys", {}) || {}; k[id] = inp.value.trim(); N.store.set("freekeys", k); N.store.set("models_" + id, null); if (N.ladderDead) delete N.ladderDead[id]; });
+      box.appendChild(lab);
+    });
+    N.store.set("freekeys", cur);
+  })();
+  document.addEventListener("click", async (e) => {
+    if (!e.target.closest || !e.target.closest("#s-ladder")) return;
+    const out = document.getElementById("ladderOut"); if (!out) return;
+    // use what's typed in the boxes right now, even before Save
+    const s = N.settings(); const v = (id) => (document.getElementById(id) || {}).value || "";
+    const tmp = Object.assign({}, s, { geminiKey: v("s-gkey").trim() || s.geminiKey });
+    const orig = N.settings; N.settings = () => tmp;
+    out.textContent = "Checking your free models…";
+    try {
+      const rows = await N.ladderPreview();
+      out.textContent = rows.filter((r) => r.ok).map((r, i) => (r.ok ? (r.models && r.models.length ? "✅ " + r.p + ": " + r.models.slice(0, 3).join(", ") : "⚠️ " + r.p + ": busy or not reachable right now") : "➖ " + r.p + ": no key")).join("\n") + "\n⬇️ Last stop: the original free model (always on)";
+    } catch (er) { out.textContent = "Couldn't check right now."; }
+    N.settings = orig;
+  });
+  N.ladderPreview = async () => { const out = []; for (const p of PROVIDERS) { const key = providerKey(p); if (!key) { out.push({ p: p.name, ok: false }); continue; } const ms = await providerModels(p, key); out.push({ p: p.name, ok: true, models: ms.map((m) => prettyModel(m.id)) }); } return out; };
+
   async function* novaFreeEngine(msgs, signal, status, opts) {
     opts = opts || {};
     if (inClaudeApp) {
@@ -3079,80 +3249,13 @@ window.NOVA.config = {
     }
     status("NOVA AI is thinking…");
     const messages = [{ role: "system", content: opts.system || N.settings().system }].concat(msgs.map((m) => ({ role: m.role, content: textFor(m) })));
-    // NOVA Turbo (Groq, free key): much smarter + very fast. Falls back to the free model on any problem.
-    const gk = N.settings().groqKey || (N.config && N.config.groqKey) || "";
-    if (gk && Date.now() > (N.store.get("groqPauseUntil", 0) || 0)) {
-      let wrote = false;
-      try {
-        const model = (N.config && N.config.groqModel) || "openai/gpt-oss-120b";
-        const body = { model, stream: true, messages, max_completion_tokens: 8192 };
-        if (/gpt-oss/.test(model)) { body.reasoning_effort = "low"; body.include_reasoning = false; }
-        let r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", signal, headers: { "Content-Type": "application/json", Authorization: "Bearer " + gk }, body: JSON.stringify(body) });
-        if (r.status === 400) { delete body.include_reasoning; delete body.reasoning_effort; r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", signal, headers: { "Content-Type": "application/json", Authorization: "Bearer " + gk }, body: JSON.stringify(body) }); }
-        if (r.ok) {
-          status("NOVA Turbo");
-          for await (const j of sseJson(r)) {
-            const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
-            if (d) { wrote = true; yield d; }
-          }
-          if (wrote) return;
-        } else if (r.status === 429) {
-          const ra = parseInt(r.headers.get("retry-after") || "0", 10);
-          N.store.set("groqPauseUntil", Date.now() + Math.min(3600, Math.max(20, ra || 60)) * 1000);
-        } else if (r.status === 401 || r.status === 403) {
-          N.store.set("groqPauseUntil", Date.now() + 600000);
-        }
-      } catch (e) {
-        if (e && e.name === "AbortError") throw e;
-        if (wrote) throw new Error("NOVA Turbo got cut off. Tap Regenerate.");
-      }
-      status("NOVA AI is thinking…");
+    // ===== The free model ladder: strongest free model first; when one runs out for the day (or is busy),
+    // NOVA drops to the next one, all the way down to the original free model (Pollinations) at the bottom. =====
+    for await (const piece of freeLadder(messages, signal, status)) {
+      if (piece && piece.__done) return;
+      yield piece;
     }
-    // NOVA Pro: OVHcloud's keyless public lane — gpt-oss-120b and other big open models, no key, no account.
-    // Limit is per person (per IP) and per model, so NOVA rotates models when one is busy.
-    if (!N.ovhDead) {
-      const OVH = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1";
-      let models = N.store.get("ovhModels", null);
-      if (!models || !models.at || Date.now() - models.at > 86400000) {
-        try {
-          const j = await withTimeout(fetch(OVH + "/models", { signal }).then((r) => r.json()), 4000);
-          const ids = ((j && j.data) || []).map((m) => m.id).filter(Boolean);
-          const rank = (id) => /gpt-oss-120b/i.test(id) ? 0 : /qwen3.*(235|480)|deepseek|kimi|glm/i.test(id) ? 1 : /llama.*70b/i.test(id) ? 2 : /qwen3.*32b|mistral-small|mistral-medium|qwen.*coder.*32/i.test(id) ? 3 : /gpt-oss-20b/i.test(id) ? 4 : 9;
-          const list = ids.filter((id) => rank(id) < 9 && !/embed|whisper|vision|-vl|guard|bge|tts|stable|flux/i.test(id)).sort((a, b) => rank(a) - rank(b));
-          if (list.length) { models = { at: Date.now(), list }; N.store.set("ovhModels", models); }
-        } catch (e) { if (e && e.name === "AbortError") throw e; }
-      }
-      const list = (models && models.list && models.list.length) ? models.list : ["gpt-oss-120b", "Meta-Llama-3_3-70B-Instruct", "gpt-oss-20b"];
-      const busy = N.store.get("ovhBusy", {});
-      for (const model of list.slice(0, 5)) {
-        if ((busy[model] || 0) > Date.now()) continue;
-        const body = { model, stream: true, messages, max_tokens: 6000 };
-        if (/gpt-oss/i.test(model)) body.reasoning_effort = "low";
-        let r;
-        try {
-          r = await fetch(OVH + "/chat/completions", { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-        } catch (e) {
-          if (e && e.name === "AbortError") throw e;
-          N.ovhDead = true; // blocked or offline: don't keep trying this visit
-          break;
-        }
-        if (r.status === 429) { busy[model] = Date.now() + 60000; N.store.set("ovhBusy", busy); continue; }
-        if (!r.ok) { busy[model] = Date.now() + 600000; N.store.set("ovhBusy", busy); continue; }
-        status("NOVA Pro · " + model);
-        let wrote = false;
-        try {
-          for await (const j of sseJson(r)) {
-            const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
-            if (d) { wrote = true; yield d; }
-          }
-        } catch (e) {
-          if (e && e.name === "AbortError") throw e;
-          if (wrote) throw new Error("NOVA got cut off. Tap Regenerate.");
-        }
-        if (wrote) return;
-      }
-      status("NOVA AI is thinking…");
-    }
+    status("NOVA AI is thinking…");
     const tries = [
       ["https://text.pollinations.ai/openai/chat/completions", { model: "gpt-oss-20b", stream: true, messages }],
       ["https://text.pollinations.ai/openai", { model: "openai", stream: true, referrer: "nova-ai", messages }]
@@ -3326,8 +3429,8 @@ window.NOVA.config = {
       return s.geminiKey ? ["ok", "Gemini · " + (s.geminiModel || "gemini-flash-latest"), "Uses your free Google Gemini key, saved only in this browser. AI can make mistakes."]
                          : ["warn", "Add a free key in Settings", "Get a free Gemini API key at aistudio.google.com/apikey and paste it in Settings."];
     }
-    if (k === "novafree" && (s.groqKey || (N.config && N.config.groqKey))) return ["ok", "NOVA Turbo · gpt-oss-120b", "NOVA Turbo: a bigger, much faster brain. If the free daily limit runs out, NOVA switches to the backup model by itself. AI can make mistakes."];
-    if (k === "novafree") return ["ok", "NOVA Pro · free, no key", "NOVA uses big free AI models (gpt-oss-120b first) with no account or key. If one is busy it switches to the next by itself. AI can make mistakes."];
+    if (k === "novafree" && (s.groqKey || s.geminiKey || Object.values(N.store.get("freekeys", {}) || {}).some(Boolean) || (N.config && (N.config.groqKey || Object.keys(N.config.freeKeys || {}).some((x) => N.config.freeKeys[x]))))) return ["ok", "NOVA ladder · strongest free model first", "NOVA uses the strongest free model you have first, and when its free daily limit runs out it moves down to the next one, all the way to the original free model. AI can make mistakes."];
+    if (k === "novafree") return ["ok", "NOVA · free, no key, no limits screen", "NOVA uses the strongest free model first (Qwen 3.5 397B, Nemotron Ultra, gpt-oss-120b…) with no account or key. Each person gets their own free limit; when one model is busy NOVA moves to the next by itself. AI can make mistakes."];
     if (k === "chrome") {
       const has = !!(self.LanguageModel || (self.ai && self.ai.languageModel));
       return has ? ["ok", "Gemini Nano detected", "Runs on your device with Chrome's built-in Gemini Nano. Nothing leaves your computer."]
@@ -4061,7 +4164,7 @@ window.NOVA.config = {
       msgNode.querySelectorAll('.code[data-lang="html"], .code[data-lang="htm"]').forEach((box) => {
         if (box.dataset.site) return;
         const code = box.querySelector("code").textContent;
-        if (!/<(html|body|div|main|section|canvas)\b/i.test(code) || code.length < 150) return;
+        if (!/<(html|body|div|main|section|canvas)\b/i.test(code) || code.length < 60) return;
         box.dataset.site = "1";
         siteLink(code).then((url) => {
           const card = document.createElement("div");
@@ -4793,6 +4896,8 @@ window.NOVA.config = {
     }
     const item = t.ytQueue[t.ytIdx % t.ytQueue.length];
     const mini = $("#ytMini"); mini.hidden = false; $("#ytmTitle").textContent = item.title || "Phonk";
+    const lab = $("#vLabel"); if (lab) lab.style.backgroundImage = "url(https://i.ytimg.com/vi/" + encodeURIComponent(item.id) + "/mqdefault.jpg)";
+    const w = $("#ytWait"); if (w) { w.classList.add("show"); clearTimeout(w._t); w._t = setTimeout(() => w.classList.remove("show"), 6000); }
     try {
       const YT = await ytLoadApi();
       if (ytPlayer && ytPlayer.loadVideoById) { ytPlayer.loadVideoById(item.id); ytPlayer.setVolume(get().vol); ytOn = true; }

@@ -1,5 +1,5 @@
 /* NOVA AI offline support: the app opens even without internet (AI still needs a connection). */
-const CACHE = "nova-v31";
+const CACHE = "nova-v33";
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["./", "./manifest.json", "./icon-192.png", "./icon-512.png"]).catch(() => {})));
   self.skipWaiting();
