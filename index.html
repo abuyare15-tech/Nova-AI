@@ -5218,36 +5218,49 @@ window.NOVA.config = {
     mini.classList.remove("ad");
     try {
       const YT = await ytLoadApi();
+      ytWant = item.id;
       if (ytPlayer && ytPlayer.loadVideoById) { ytPlayer.loadVideoById(item.id); ytPlayer.setVolume(get().vol); ytOn = true; watchForAd(); }
       else ytPlayer = new YT.Player("ytFrame", { width: 168, height: 94, videoId: item.id, playerVars: { autoplay: 1, playsinline: 1, controls: 0, modestbranding: 1, rel: 0 },
         events: { onReady: (e) => { e.target.setVolume(get().vol); e.target.playVideo(); watchForAd(); }, onStateChange: (e) => { ytOn = e.data === 1; if (e.data === 0) ytNext(); updateNP(); }, onError: () => ytNext() } });
     } catch (e) { $("#ytmTitle").textContent = "YouTube didn't load"; }
   }
   // YouTube ads can't be skipped by code, so when one plays, open the player so the user can tap "Skip"
-  let adTimer = null;
+  let adTimer = null, ytWant = "";
+  // the song (not an ad) is playing: right video id and its clock is moving
+  function songPlaying() {
+    let ct = 0, st = -1, vid = ""; try { ct = ytPlayer.getCurrentTime() || 0; st = ytPlayer.getPlayerState(); const d = ytPlayer.getVideoData && ytPlayer.getVideoData(); vid = (d && d.video_id) || ""; } catch (e) {}
+    return { on: st === 1 && ct > 0.6 && (!vid || !ytWant || vid === ytWant), st };
+  }
+  function backToDisc() {
+    const mini = $("#ytMini"); if (mini) { mini.classList.remove("ad", "open"); mini._auto = false; }
+    const w = $("#ytWait"); if (w) w.classList.remove("show", "adon");
+  }
   function watchForAd() {
     clearInterval(adTimer);
-    const mini = $("#ytMini"); let busyFor = 0, started = Date.now();
+    const mini = $("#ytMini"); let busyFor = 0, started = Date.now(), lastCt = -1, moving = 0;
     adTimer = setInterval(() => {
-      if (!ytPlayer || !ytPlayer.getCurrentTime || Date.now() - started > 90000) { clearInterval(adTimer); return; }
-      let ct = 0, st = -1; try { ct = ytPlayer.getCurrentTime() || 0; st = ytPlayer.getPlayerState(); } catch (e) {}
-      if (ct > 0.6) { // the song itself is playing → back to the disc
-        if (mini.classList.contains("ad")) { mini.classList.remove("ad", "open"); }
-        const w = $("#ytWait"); if (w) w.classList.remove("show", "adon");
-        clearInterval(adTimer); return;
+      if (!ytPlayer || !ytPlayer.getCurrentTime || Date.now() - started > 300000) { clearInterval(adTimer); adTimer = null; return; }
+      const { on, st } = songPlaying();
+      let ct = 0; try { ct = ytPlayer.getCurrentTime() || 0; } catch (e) {}
+      moving = on && ct > lastCt ? moving + 1 : 0; lastCt = ct;
+      if (moving >= 2) { // song confirmed playing for ~0.6s → spinning disc again (ad mode or opened by hand)
+        if (mini.classList.contains("ad") || mini._auto) backToDisc();
+        else { const w = $("#ytWait"); if (w) w.classList.remove("show", "adon"); }
+        clearInterval(adTimer); adTimer = null; return;
       }
-      if (st !== 2 && st !== 5) busyFor += 500;  // something is playing/loading but the song hasn't started
+      if (on) return;
+      if (st !== 2 && st !== 5) busyFor += 300;  // something is playing/loading but the song hasn't started → probably an ad
       if (busyFor >= 2500 && !mini.classList.contains("ad")) {
-        mini.classList.add("ad", "open");
-        const w = $("#ytWait"); if (w) { clearTimeout(w._t); w.textContent = "📺 An ad is playing. Tap “Skip” on the video when it shows up. Your song starts right after."; w.classList.add("show", "adon"); }
+        mini.classList.add("ad", "open"); mini._auto = true;
+        const w = $("#ytWait"); if (w) { clearTimeout(w._t); w.textContent = "📺 An ad is playing. Tap “Skip” on the video. It turns back into the disc when your song starts."; w.classList.add("show", "adon"); }
       }
-    }, 500);
+    }, 300);
   }
-  $("#ytWait") && $("#ytWait").addEventListener("click", () => { const m = $("#ytMini"); if (m && !m.hidden) m.classList.add("open"); });
+  $("#ytWait") && $("#ytWait").addEventListener("click", () => { const m = $("#ytMini"); if (m && !m.hidden) { m.classList.add("open"); if (adTimer) m._auto = true; } });
   function ytNext() { const t = get(); N.store.set(KEY, Object.assign(t, { ytIdx: (t.ytIdx + 1) % Math.max(1, t.ytQueue.length) })); ytPlay(); }
   function ytStop() { try { ytPlayer && ytPlayer.stopVideo && ytPlayer.stopVideo(); } catch (e) {} ytOn = false; const m = $("#ytMini"); if (m) m.hidden = true; }
   $("#ytmNext") && $("#ytmNext").addEventListener("click", (e) => { e.stopPropagation(); ytNext(); });
-  $("#ytMini") && $("#ytMini").addEventListener("click", (e) => { if (e.target.closest("button")) return; const m = $("#ytMini"); if (m.classList.contains("open")) m.classList.remove("open", "ad"); else m.classList.add("open"); });
+  $("#ytMini") && $("#ytMini").addEventListener("click", (e) => { if (e.target.closest("button")) return; const m = $("#ytMini"); if (m.classList.contains("open")) { m.classList.remove("open", "ad"); m._auto = false; } else { m.classList.add("open"); if (adTimer) m._auto = true; } });
   $("#ytmClose") && $("#ytmClose").addEventListener("click", (e) => { e.stopPropagation(); $("#ytMini").classList.remove("open"); stopSound(); });
   // popular phonk, played by searching YouTube for the name (top result)
   const PICKS = [
