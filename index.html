@@ -2050,7 +2050,8 @@ window.NOVA.config = {
         if (/wav/i.test(v)) sc.wave = true;
         return " ";
       }
-      if ((k === "act" || k === "action" || k === "fx") && /wav/i.test(v)) { sc.wave = true; if (k !== "fx") return " "; }
+      if ((k === "act" || k === "action" || k === "do" || k === "move") && v) { const a2 = ACTS.indexOf(v.toLowerCase().replace(/[^a-z]/g, "")) >= 0 ? v.toLowerCase().replace(/[^a-z]/g, "") : actFrom(v); if (a2) sc.act = a2; if (/wav/i.test(v)) sc.wave = true; return " "; }
+      if (k === "fx" && /wav/i.test(v)) { sc.wave = true; }
       if (k === "bg" || k === "background") sc.bg = v.toLowerCase().split(/[\s,]/)[0];
       else if (k === "fx" || k === "effect") sc.fx = v.toLowerCase().split(/[\s,]/)[0];
       else if (k === "chars" || k === "char" || k === "characters" || k === "emoji") sc.chars = (v.match(EMOJI_RE) || []).slice(0, 3);
@@ -2062,8 +2063,12 @@ window.NOVA.config = {
       const lead = s.match(/^((?:\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*)+)/u);
       if (lead) { sc.chars = (lead[1].match(EMOJI_RE) || []).slice(0, 3); s = s.slice(lead[0].length).trim(); }
     }
-    if (BGS.indexOf(sc.bg) < 0) { sc.bg = guessBg(s) || (sc.stick.length ? "park" : ""); sc.bgGuessed = true; }
+    // a caption about a stickman doing something → add a stickman and give him that move
+    if (!sc.stick.length && /stick ?(m[ae]n|figure|guy)/i.test(s)) sc.stick = [HOODIE_LIST[idx % HOODIE_LIST.length]];
+    if (sc.stick.length && !sc.act) sc.act = actFrom(s);
+        if (BGS.indexOf(sc.bg) < 0) { sc.bg = guessBg(s) || (sc.stick.length ? "park" : ""); sc.bgGuessed = true; }
     if (sc.fx === "wave") { sc.wave = true; sc.fx = ""; }
+    if (sc.wave && !sc.act) sc.act = "wave";
     if (FXS.indexOf(sc.fx) < 0) sc.fx = /explo|blow|boom|destroy/i.test(s) ? "explode" : "";
     sc.t = s; sc.seed = 1234 + idx * 977;
     return sc;
@@ -2237,32 +2242,99 @@ window.NOVA.config = {
     });
   }
 
-  /* ---------- stickman characters (round black head, white rim, hoodie, dark pants, white shoes) ---------- */
+  /* ---------- stickman characters (round black head, white rim, hoodie, dark pants, white shoes) with real moves ---------- */
+  const ACTS = ["backflip", "frontflip", "jump", "dance", "run", "walk", "punch", "kick", "spin", "cheer", "fall", "wave", "idle", "pushup", "sit"];
+  const ACT_WORDS = [[/back ?flip|backflip/, "backflip"], [/front ?flip|frontflip|\bflip/, "frontflip"], [/danc|dab|groov|twerk|griddy/, "dance"], [/\brun|sprint|racing|race\b|chas/, "run"], [/\bwalk|stroll/, "walk"],
+    [/punch|box|fight|hit\b/, "punch"], [/kick/, "kick"], [/spin|twirl|turn around/, "spin"], [/cheer|celebrat|win\b|won\b|hype|yay/, "cheer"], [/\bfall|trip|faint|knock/, "fall"], [/jump|hop|leap/, "jump"],
+    [/push ?up/, "pushup"], [/\bsit|chill/, "sit"], [/wav/, "wave"]];
+  function actFrom(text) { const t = (text || "").toLowerCase(); for (const [re, a] of ACT_WORDS) if (re.test(t)) return a; return ""; }
+  const sm = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  const eio = (x) => { x = Math.max(0, Math.min(1, x)); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+  // pose: body offset/rotation + limb angles (0 = pointing straight down, + = toward the figure's right side)
+  function stickPose(act, t, k) {
+    const P = { dx: 0, dy: 0, rot: 0, sx: 1, arm: [[0.15, -0.05], [-0.15, 0.05]], leg: [[0.06, 0], [-0.06, 0]], lines: 0 };
+    const ph = t + k * 0.23;
+    if (act === "backflip" || act === "frontflip") {
+      const dir = act === "backflip" ? -1 : 1, cyc = 1.5, q = (ph % cyc) / cyc;   // 0-.22 crouch, .22-.78 air, .78-1 land
+      if (q < 0.22) { const c = sm(q / 0.22); P.dy = 40 * c; P.leg = [[-0.7 * c, 1.4 * c], [0.7 * c, -1.4 * c]]; P.arm = [[0.15 + 0.9 * c, 0.3], [-0.15 - 0.9 * c, -0.3]]; }
+      else if (q < 0.78) { const a = (q - 0.22) / 0.56, tuck = Math.sin(Math.PI * a);
+        P.dy = -330 * Math.sin(Math.PI * a); P.rot = dir * 2 * Math.PI * eio(a);
+        P.leg = [[-1.5 * tuck, 2.3 * tuck], [1.5 * tuck, -2.3 * tuck]]; P.arm = [[2.6 - 1.4 * tuck, 0.4], [-2.6 + 1.4 * tuck, -0.4]]; P.lines = 1; }
+      else { const c = 1 - sm((q - 0.78) / 0.22); P.dy = 35 * c; P.leg = [[-0.6 * c, 1.2 * c], [0.6 * c, -1.2 * c]]; P.arm = [[1.3 * c + 0.15, 0.2], [-1.3 * c - 0.15, -0.2]]; }
+    } else if (act === "jump") {
+      const cyc = 1.1, q = (ph % cyc) / cyc;
+      if (q < 0.25) { const c = sm(q / 0.25); P.dy = 30 * c; P.leg = [[-0.6 * c, 1.2 * c], [0.6 * c, -1.2 * c]]; }
+      else { const a = (q - 0.25) / 0.75; P.dy = -240 * Math.sin(Math.PI * a); P.arm = [[2.7, 0.2], [-2.7, -0.2]]; P.leg = [[-0.35, 0.6], [0.35, -0.6]]; }
+    } else if (act === "dance") {
+      const b = ph * Math.PI * 2 * 1.15, s1 = Math.sin(b), s2 = Math.sin(b * 2);
+      P.dx = 26 * s1; P.dy = -14 * Math.abs(s2); P.rot = 0.12 * s1;
+      P.arm = [[1.2 + 1.2 * Math.max(0, s1), -0.8], [-1.2 - 1.2 * Math.max(0, -s1), 0.8]]; P.leg = [[0.25 + 0.2 * s1, -0.3 * Math.max(0, s2)], [-0.25 + 0.2 * s1, 0.3 * Math.max(0, -s2)]];
+    } else if (act === "run" || act === "walk") {
+      const f = act === "run" ? 2.1 : 1.1, amp = act === "run" ? 0.85 : 0.45, b = ph * Math.PI * 2 * f, s1 = Math.sin(b);
+      P.dy = -(act === "run" ? 22 : 8) * Math.abs(Math.sin(b)); P.rot = act === "run" ? 0.14 : 0.04; P.lines = act === "run" ? 1 : 0;
+      P.leg = [[amp * s1, 0.9 * amp * Math.max(0, -Math.cos(b))], [-amp * s1, 0.9 * amp * Math.max(0, Math.cos(b))]]; P.arm = [[-amp * s1 * 0.9, -0.9 * (act === "run" ? 1 : 0.3)], [amp * s1 * 0.9, 0.9 * (act === "run" ? 1 : 0.3)]];
+    } else if (act === "punch") {
+      const cyc = 0.55, q = (ph % cyc) / cyc, hit = q < 0.35 ? sm(q / 0.35) : 1 - sm((q - 0.35) / 0.65), alt = Math.floor(ph / cyc) % 2;
+      P.rot = (alt ? 0.08 : -0.08) * hit; P.leg = [[0.35, 0.2], [-0.35, -0.2]];
+      const guard = [[2.2, 0.9], [-2.2, -0.9]], jab = alt ? [[-1.57, 0], [-1.57, 0]] : [[1.57, 0], [1.57, 0]];
+      P.arm = [alt ? guard[0] : [lerpA(guard[0][0], -1.57, hit), lerpA(guard[0][1], 0, hit)], alt ? [lerpA(guard[1][0], 1.57, hit), lerpA(guard[1][1], 0, hit)] : guard[1]];
+      P.lines = hit > 0.7 ? 1 : 0;
+    } else if (act === "kick") {
+      const cyc = 0.9, q = (ph % cyc) / cyc, hit = q < 0.4 ? sm(q / 0.4) : 1 - sm((q - 0.4) / 0.6);
+      P.rot = 0.15 * hit; P.leg = [[0.05, 0], [-1.7 * hit, 0.3 * (1 - hit)]]; P.arm = [[1.0 * hit + 0.2, -0.6], [-0.6, 0.4]]; P.lines = hit > 0.8 ? 1 : 0;
+    } else if (act === "spin") {
+      P.sx = Math.cos(ph * Math.PI * 2 * 1.2); P.arm = [[1.5, 0], [-1.5, 0]]; P.dy = -10 * Math.abs(Math.sin(ph * 6)); P.lines = 1;
+    } else if (act === "cheer") {
+      const b = Math.abs(Math.sin(ph * Math.PI * 2 * 0.9)); P.dy = -70 * b; P.arm = [[2.6 + 0.2 * b, 0.2], [-2.6 - 0.2 * b, -0.2]]; P.leg = [[0.25 * b, 0.2 * b], [-0.25 * b, -0.2 * b]];
+    } else if (act === "fall") {
+      const c = sm(Math.min(1, ph / 0.8)); P.rot = -1.5 * c; P.dy = 0; P.arm = [[0.15 + 1.6 * c, 0.4], [-0.15 - 0.4 * c, -0.3]]; P.leg = [[0.2 * c, 0.2], [-0.3 * c, -0.1]];
+    } else if (act === "pushup") {
+      const b = (Math.sin(ph * Math.PI * 2 * 0.9) + 1) / 2; P.rot = -1.45; P.dy = -40 - 50 * b; P.arm = [[1.57 * 0 + 0.1, 0], [-0.1 - 0.8 * (1 - b), 1.6 * (1 - b)]]; P.leg = [[0, 0], [0, 0]];
+    } else if (act === "sit") {
+      P.dy = 120; P.leg = [[-1.57, 1.57], [-1.57, 1.57]]; P.arm = [[0.3, -0.4], [-0.3, 0.4]];
+    } else if (act === "wave") {
+      P.arm = [[0.15, -0.05], [-2.5, -0.35 - 0.55 * Math.sin(ph * 9)]];
+    } else { // idle: breathing + tiny sway
+      P.dx = 3 * Math.sin(ph * 1.3); P.arm = [[0.15 + 0.04 * Math.sin(ph * 2), -0.05], [-0.15 - 0.04 * Math.sin(ph * 2), 0.05]];
+    }
+    return P;
+  }
+  function lerpA(a, b, p) { return a + (b - a) * p; }
   function drawStickmen(ctx, W, H, sc, t, local) {
     const n = sc.stick.length; if (!n) return;
-    const feet = H * 0.8, hgt = n > 2 ? 300 : 400;
+    const feet = H * 0.8, hgt = n > 2 ? 300 : 400, act = sc.act || (sc.wave ? "wave" : "idle");
     sc.stick.forEach((col, k) => {
-      const x = n === 1 ? W / 2 : W * (0.5 + (k - (n - 1) / 2) * (n > 2 ? 0.29 : 0.32));
-      const u = hgt / 400, br = 1 + 0.018 * Math.sin(t * 2.6 + k);
-      const enter = Math.min(1, local / 0.3), pop = 0.6 + 0.4 * (1 - Math.pow(1 - enter, 3));
-      ctx.save(); ctx.translate(x, feet); ctx.scale(u * pop, u * pop);
-      ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.beginPath(); ctx.ellipse(0, 4, 70, 14, 0, 0, 7); ctx.fill();
-      // legs + shoes
-      ctx.fillStyle = "#1f2433"; ctx.fillRect(-32, -150, 26, 140); ctx.fillRect(6, -150, 26, 140);
-      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(-22, -6, 26, 12, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(22, -6, 26, 12, 0, 0, 7); ctx.fill();
-      // torso (breathing)
+      let x = n === 1 ? W / 2 : W * (0.5 + (k - (n - 1) / 2) * (n > 2 ? 0.29 : 0.32));
+      const u = hgt / 400, enter = Math.min(1, local / 0.3), pop = 0.6 + 0.4 * (1 - Math.pow(1 - enter, 3));
+      const P = stickPose(act, local, k);
+      // shadow shrinks while airborne
+      const air = Math.max(0, -P.dy) / 330;
+      ctx.save(); ctx.translate(x + P.dx * u, feet); ctx.scale(u * pop, u * pop);
+      ctx.fillStyle = "rgba(0,0,0," + (0.25 * (1 - 0.7 * air)) + ")"; ctx.beginPath(); ctx.ellipse(0, 4, 70 * (1 - 0.5 * air), 14 * (1 - 0.5 * air), 0, 0, 7); ctx.fill();
+      ctx.translate(0, P.dy);
+      // speed lines
+      if (P.lines) { ctx.save(); ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 6; ctx.lineCap = "round"; for (let i = 0; i < 4; i++) { const yy = -320 + i * 70, w = 60 + 40 * ((i * 37 + Math.floor(t * 20)) % 3); ctx.beginPath(); ctx.moveTo(-150 - w, yy); ctx.lineTo(-120, yy); ctx.stroke(); } ctx.restore(); }
+      // rotate around the body's middle (for flips)
+      ctx.translate(0, -200); ctx.rotate(P.rot); ctx.scale(P.sx || 0.001, 1); ctx.translate(0, 200);
+      const limb = (x0, y0, a1, a2, l1, l2, w, color, end) => { ctx.save(); ctx.translate(x0, y0); ctx.rotate(a1); ctx.strokeStyle = color; ctx.lineCap = "round"; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, l1); ctx.stroke(); ctx.translate(0, l1); ctx.rotate(a2); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, l2); ctx.stroke(); if (end) end(l2); ctx.restore(); };
+      // legs (thigh + shin) with shoes
+      const shoe = (l2) => { ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(6, l2 + 4, 24, 12, 0, 0, 7); ctx.fill(); };
+      limb(-19, -150, P.leg[0][0], P.leg[0][1], 72, 70, 26, "#1f2433", shoe);
+      limb(19, -150, P.leg[1][0], P.leg[1][1], 72, 70, 26, "#1f2433", shoe);
+      // torso
+      const br = 1 + 0.018 * Math.sin(t * 2.6 + k);
       ctx.save(); ctx.translate(0, -150); ctx.scale(1, br);
       ctx.fillStyle = col; roundRect(ctx, -48, -150, 96, 160, 30); ctx.fill();
       ctx.fillStyle = "rgba(0,0,0,.18)"; roundRect(ctx, -26, -60, 52, 30, 10); ctx.fill();
-      // arms
-      const arm = (side, ang1, ang2) => { ctx.save(); ctx.translate(side * 44, -130); ctx.rotate(ang1); ctx.strokeStyle = col; ctx.lineCap = "round"; ctx.lineWidth = 26; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 62); ctx.stroke(); ctx.translate(0, 62); ctx.rotate(ang2); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 56); ctx.stroke(); ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(0, 62, 15, 0, 7); ctx.fill(); ctx.restore(); };
-      arm(-1, 0.12, -0.05);
-      if (sc.wave) arm(1, -2.5, 0.35 + 0.55 * Math.sin(t * 9 + k)); else arm(1, -0.12, 0.05);
+      // arms (upper + forearm) with hands
+      const hand = (l2) => { ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(0, l2 + 4, 15, 0, 7); ctx.fill(); };
+      limb(-44, -130, P.arm[0][0], P.arm[0][1], 62, 56, 26, col, hand);
+      limb(44, -130, P.arm[1][0], P.arm[1][1], 62, 56, 26, col, hand);
       // hood + head
       ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, -178, 62, Math.PI * 0.95, Math.PI * 2.05); ctx.fill();
       ctx.fillStyle = "#0b0b0f"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(0, -195, 52, 0, 7); ctx.fill(); ctx.stroke();
-      const blink = (t * 0.7 + k * 0.37) % 3 < 0.08 ? 0.15 : 1;
-      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(-17, -200, 7, 10 * blink, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(17, -200, 7, 10 * blink, 0, 0, 7); ctx.fill();
+      const blink = (t * 0.7 + k * 0.37) % 3 < 0.08 ? 0.15 : 1, look = act === "fall" ? 0.4 : 1;
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(-17, -200, 7, 10 * blink * look, 0, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(17, -200, 7, 10 * blink * look, 0, 0, 7); ctx.fill();
       ctx.restore();
       ctx.restore();
     });
@@ -2312,11 +2384,31 @@ window.NOVA.config = {
       else if (mood === "promo") { const go = b > (scenes[0].per || 2.6) - 0.1; if (go && onBeat) kick(at, 0.32); if (go && !onBeat) hat(at, 0.035); note(c[n % 3] * 2, at, beat * 0.8, "sine", go ? 0.05 : 0.035); if (n % 8 === 0) note(c[0] / 2, at, beat * 4, "triangle", 0.06); }
       else if (mood === "calm") { if (n % 4 === 0) note(c[(n / 4) % 3 | 0] * 2, at, bar / 2, "sine", 0.035); }
     }
+    if (mood === "phonk") { // drift phonk: cowbell melody, distorted 808, claps, hats; light intro, then the drop
+      const s16 = beat / 4, drop = scenes[1] ? scenes[1].start : beat * 8;
+      const shaper = ac.createWaveShaper(), curve = new Float32Array(1024); for (let k = 0; k < 1024; k++) { const x = k / 512 - 1; curve[k] = Math.tanh(x * 4); } shaper.curve = curve; shaper.connect(comp);
+      const mel = [[0, null, 0, null, 3, null, 0, null, 7, null, 5, null, 3, null, -2, null], [0, null, 0, 3, null, 0, 8, null, 7, null, 5, 3, null, 2, null, -2]];
+      const roots = [43.65, 43.65, 36.71, 38.89];
+      const bell = (at, semi, v) => { const k = Math.pow(2, semi / 12), bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 1500 * k; bp.Q.value = 1.4; const g = ac.createGain(); g.gain.setValueAtTime(v, at); g.gain.exponentialRampToValueAtTime(0.001, at + 0.16); bp.connect(g); g.connect(comp);
+        [675, 1000].forEach((f) => { const o = ac.createOscillator(); o.type = "square"; o.frequency.value = f * k; o.connect(bp); o.start(at); o.stop(at + 0.18); }); };
+      const b808 = (at, f, dur, v) => { const o = ac.createOscillator(), g = ac.createGain(); o.type = "sine"; o.frequency.setValueAtTime(f * 1.5, at); o.frequency.exponentialRampToValueAtTime(f, at + 0.06); g.gain.setValueAtTime(v, at); g.gain.setValueAtTime(v, at + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.001, at + dur); o.connect(g); g.connect(shaper); o.start(at); o.stop(at + dur + 0.02); };
+      const clap = (at, v) => { [0, 0.011, 0.022].forEach((d) => { const sN = ac.createBufferSource(); sN.buffer = nb; const f = ac.createBiquadFilter(); f.type = "bandpass"; f.frequency.value = 1600; const g = ac.createGain(); g.gain.setValueAtTime(v, at + d); g.gain.exponentialRampToValueAtTime(0.001, at + d + (d ? 0.03 : 0.2)); sN.connect(f); f.connect(g); g.connect(comp); sN.start(at + d, Math.random()); sN.stop(at + d + 0.22); }); };
+      for (let st = 0; st * s16 < total - 0.1; st++) {
+        const tt = st * s16, at = t0 + tt, step = st % 16, barN = (st / 16) | 0, full = tt >= drop - 0.01;
+        if (!full && tt > drop - beat * 0.5) continue;  // tiny gap right before the drop
+        const m = mel[barN % 2][step]; if (m !== null) bell(at, m, full ? 0.16 : 0.1);
+        if (full && (step === 0 || step === 10 || step === 7)) kick(at, 0.75);
+        if (step === 4 || step === 12) clap(at, full ? 0.42 : 0.2);
+        if (step % 2 === 0 || (full && barN % 2 === 1 && step >= 12)) hat(at, full ? 0.09 : 0.06);
+        if (full && (step === 0 || step === 8)) b808(at, roots[(barN * 2 + (step >> 3)) % 4], beat * 1.9, 0.5);
+      }
+    }
     const whoosh = (at, v) => { const s = ac.createBufferSource(); s.buffer = nb; const f = ac.createBiquadFilter(); f.type = "bandpass"; f.Q.value = 1.2; f.frequency.setValueAtTime(300, at); f.frequency.exponentialRampToValueAtTime(3500, at + 0.35); const g = ac.createGain(); g.gain.setValueAtTime(0.001, at); g.gain.linearRampToValueAtTime(v, at + 0.15); g.gain.exponentialRampToValueAtTime(0.001, at + 0.4); s.connect(f); f.connect(g); g.connect(comp); s.start(at); s.stop(at + 0.45); };
     const boom = (at, big) => { const s = ac.createBufferSource(); s.buffer = nb; const f = ac.createBiquadFilter(); f.type = "lowpass"; f.frequency.setValueAtTime(900, at); f.frequency.exponentialRampToValueAtTime(60, at + 1.4); const g = ac.createGain(); g.gain.setValueAtTime(big ? 1 : 0.6, at); g.gain.exponentialRampToValueAtTime(0.001, at + (big ? 1.8 : 0.6)); s.connect(f); f.connect(g); g.connect(comp); s.start(at); s.stop(at + 2);
       const o = ac.createOscillator(), og = ac.createGain(); o.frequency.setValueAtTime(big ? 70 : 120, at); o.frequency.exponentialRampToValueAtTime(28, at + 1); og.gain.setValueAtTime(big ? 0.9 : 0.5, at); og.gain.exponentialRampToValueAtTime(0.001, at + (big ? 1.3 : 0.4)); o.connect(og); og.connect(comp); o.start(at); o.stop(at + 1.4); };
     const chime = (at) => { [880, 1108.7, 1318.5].forEach((f, k) => note(f, at + k * 0.08, 0.6, "sine", 0.07)); };
     if (S.slam) boom(t0 + 0.1, false);
+    if (mood === "phonk") { boom(t0 + 0.05, true); if (scenes[1]) boom(t0 + scenes[1].start, true); }
     if (mood === "news") chime(t0 + 0.05);
     scenes.forEach((s, i) => {
       if (i) { if (S.cutSound === "boom") boom(t0 + s.start, false); else if (S.cutSound === "chime") chime(t0 + s.start); else if (S.cutSound !== "none") whoosh(t0 + s.start - 0.12, S.cam === "calm" ? 0.1 : 0.4); }
@@ -2353,7 +2445,7 @@ window.NOVA.config = {
   /* ---------- genres: each style sets camera, captions, look, extras and music ---------- */
   const STYLES = {
     whatif:     { cam: "hype",  cap: "karaoke", slam: true, music: "epic", bpm: 120, bgs: [], cracks: true, flash: true },
-    promo:      { cam: "calm",  cap: "promo",   music: "promo", bpm: 84, bgs: ["novadark"], force: true, trans: ["zoomin", "whip", "spin", "iris", "push", "zoomout", "blur", "flash"] },
+    promo:      { cam: "ramp",  cap: "promo",   music: "phonk", bpm: 140, bgs: ["novadark"], force: true, cutSound: "boom", trans: ["zoomin", "whip", "flash", "spin", "push", "zoomout", "glitch", "blur"] },
     ad:         { cam: "calm",  cap: "clean",   music: "calm", bpm: 90, bgs: ["warm", "cream", "soft", "black", "cream"], force: true },
     playful:    { cam: "story", cap: "pop",     music: "happy", bpm: 116, bgs: ["orange", "teal", "yellow", "white"], force: true, cutSound: "whoosh" },
     facts:      { cam: "hype",  cap: "impact",  slam: true, music: "epic", bpm: 120, bgs: ["purple"], badge: "count", accent: "#facc15" },
@@ -2438,6 +2530,25 @@ window.NOVA.config = {
     ctx.restore();
     return lines.length;
   }
+  // AMV slam: the whole line punches in from big + blurry to sharp (ease-out quint)
+  function promoSlam(ctx, text, cx, cy, size, local, start, color, weight, maxW) {
+    const p = Math.max(0, Math.min(1, (local - start) / 0.32)); if (p <= 0) return 1;
+    const e = 1 - Math.pow(1 - p, 5), sc = 1.55 - 0.55 * e;
+    ctx.save(); ctx.font = (weight || "800") + " " + size + "px Inter, system-ui, -apple-system, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const words = String(text).split(/\s+/), lines = [""];
+    words.forEach((w) => { const tt = lines[lines.length - 1] ? lines[lines.length - 1] + " " + w : w; if (ctx.measureText(tt).width > maxW && lines[lines.length - 1]) lines.push(w); else lines[lines.length - 1] = tt; });
+    ctx.translate(cx, cy); ctx.scale(sc, sc); ctx.globalAlpha = e; if (e < 0.97) ctx.filter = "blur(" + ((1 - e) * 16).toFixed(1) + "px)";
+    ctx.fillStyle = color; ctx.shadowColor = "rgba(168,85,247,.55)"; ctx.shadowBlur = 30;
+    lines.forEach((l, r) => ctx.fillText(l, 0, (r - (lines.length - 1) / 2) * size * 1.15));
+    ctx.restore(); return lines.length;
+  }
+  function promoRims(ctx, W, H, t) { // two huge dark planets with glowing white/lilac rims (top + bottom)
+    const R = H * 0.62, d = Math.sin(t * 0.35) * 18;
+    [[W / 2 + d, -R * 0.72], [W / 2 - d, H + R * 0.72]].forEach(([x, y]) => {
+      const g = ctx.createRadialGradient(x, y, R * 0.6, x, y, R); g.addColorStop(0, "#0b0a0e"); g.addColorStop(0.93, "#141219"); g.addColorStop(1, "#24212c");
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill();
+      ctx.save(); ctx.shadowColor = "rgba(196,150,255,.95)"; ctx.shadowBlur = 50; ctx.strokeStyle = "rgba(236,222,255,.85)"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.stroke(); ctx.restore(); });
+  }
   function drawPromoScene(ctx, sc, scenes, W, H, local, t, drawBgFn) {
     const brand = scenes.brand || "NOVA";
     const ease = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
@@ -2486,20 +2597,24 @@ window.NOVA.config = {
     }
     drawBgFn();
     if (sc.kind === "intro") {
-      const p = ease(local / 0.9);
-      drawMark(ctx, W / 2, H * 0.4, 150 + 70 * p, p, brand);
-      if (local > 0.45) { const rr = 120 + (local - 0.45) * 380, a = Math.max(0, 1 - (local - 0.45) / 1.1); ctx.save(); ctx.strokeStyle = "rgba(168,85,247," + a * 0.8 + ")"; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(W / 2, H * 0.4, rr, 0, 7); ctx.stroke(); ctx.restore(); }
-      promoWords(ctx, sc.t, W / 2, H * 0.6, 76, local, 0.6, "#f5f2fc", "700", W * 0.86);
-      if (sc.sub) promoWords(ctx, sc.sub, W / 2, H * 0.68, 32, local, 1.2, "#aa9ec8", "400", W * 0.84);
+      promoRims(ctx, W, H, t);
+      const p = 1 - Math.pow(1 - Math.min(1, local / 0.25), 5);   // logo SLAMS in on the first beat
+      ctx.save(); if (p < 0.97) ctx.filter = "blur(" + ((1 - p) * 14).toFixed(1) + "px)"; drawMark(ctx, W / 2, H * 0.4, 220 * (1.6 - 0.6 * p), p, brand); ctx.restore();
+      if (local > 0.2) { const rr = 140 + (local - 0.2) * 520, a = Math.max(0, 1 - (local - 0.2) / 0.8); ctx.save(); ctx.strokeStyle = "rgba(216,180,254," + a * 0.9 + ")"; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(W / 2, H * 0.4, rr, 0, 7); ctx.stroke(); ctx.restore(); }
+      promoSlam(ctx, sc.t, W / 2, H * 0.6, 80, local, 0.45, "#f5f2fc", "800", W * 0.86);
+      if (sc.sub) promoSlam(ctx, sc.sub, W / 2, H * 0.68, 34, local, 0.85, "#c9bfe0", "500", W * 0.84);
     } else if (sc.kind === "end") {
-      const p = ease(local / 0.8);
-      drawMark(ctx, W / 2, H * 0.38, 170, p, brand);
-      promoWords(ctx, sc.t, W / 2, H * 0.55, 72, local, 0.5, "#f5f2fc", "700", W * 0.86);
-      if (sc.sub) promoWords(ctx, sc.sub, W / 2, H * 0.61, 28, local, 1.0, "#aa9ec8", "400", W * 0.9);
+      promoRims(ctx, W, H, t);
+      const p = 1 - Math.pow(1 - Math.min(1, local / 0.3), 5);
+      ctx.save(); const zz = 1 + 0.06 * (1 - Math.pow(1 - Math.min(1, local / (sc.per || 3)), 3)); ctx.translate(W / 2, H / 2); ctx.scale(zz, zz); ctx.translate(-W / 2, -H / 2);
+      if (p < 0.97) ctx.filter = "blur(" + ((1 - p) * 14).toFixed(1) + "px)"; drawMark(ctx, W / 2, H * 0.38, 190 * (1.5 - 0.5 * p), p, brand); ctx.filter = "none";
+      promoSlam(ctx, sc.t, W / 2, H * 0.55, 76, local, 0.25, "#f5f2fc", "800", W * 0.86);
+      if (sc.sub) promoSlam(ctx, sc.sub, W / 2, H * 0.62, 30, local, 0.7, "#c9bfe0", "500", W * 0.9);
+      ctx.restore();
     } else if (sc.kind === "steps") {
       promoWords(ctx, sc.title, W / 2, 230, 58, local, 0.1, "#f5f2fc", "700", W * 0.86);
       sc.items.forEach((it, k) => {
-        const p = ease((local - 0.5 - k * 0.5) / 0.5); if (p <= 0) return;
+        const gap = scenes.beat || 0.5, p = ease((local - gap * 1.2 - k * gap) / (gap * 0.7)); if (p <= 0) return;
         const y = 380 + k * 190 + (1 - p) * 24;
         ctx.save(); ctx.globalAlpha = p; ctx.fillStyle = "rgba(24,16,40,.9)"; ctx.strokeStyle = "rgba(168,85,247,.55)"; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.roundRect ? ctx.roundRect(50, y, W - 100, 150, 30) : ctx.rect(50, y, W - 100, 150); ctx.fill(); ctx.stroke();
@@ -2526,8 +2641,8 @@ window.NOVA.config = {
       promoWords(ctx, sc.us, mid + mid / 2, H * 0.6, 34, local, 1.2, "#ffffff", "700", mid - 60);
     } else {
       ctx.save(); ctx.font = "700 96px Inter, system-ui, sans-serif"; const fits = ctx.measureText(sc.t).width < W * 0.86; ctx.restore();
-      const size = fits ? 96 : 64, nl = promoWords(ctx, sc.t, W / 2, H * 0.44, size, local, 0.15, "#f5f2fc", "700", W * 0.86);
-      if (sc.sub) promoWords(ctx, sc.sub, W / 2, H * 0.44 + (nl - 1) * size * 0.59 + size * 0.6 + 60, 34, local, 0.7, "#aa9ec8", "400", W * 0.84);
+      const size = fits ? 104 : 70, nl = promoSlam(ctx, sc.t, W / 2, H * 0.44, size, local, 0.02, "#f5f2fc", "800", W * 0.86);
+      if (sc.sub) promoSlam(ctx, sc.sub, W / 2, H * 0.44 + (nl - 1) * size * 0.58 + size * 0.6 + 64, 36, local, 0.3, "#c9bfe0", "500", W * 0.84);
     }
   }
   const LIGHT = { yellow: 1, white: 1, cream: 1, soft: 1, sky: 1, paper: 1, pastel: 1 };
@@ -2567,7 +2682,14 @@ window.NOVA.config = {
       }
       function dest0() { return withAudio && /mp4a|opus/.test(mime); }
       let acc = 0;
-      scenes.forEach((x, k) => { x.per = x.sec || (x.fx === "explode" ? 3.6 : S.sec || 3); if (narr && narr[k]) x.per = Math.min(12, Math.max(x.per, narr[k].duration + 0.55)); x.start = acc; acc += x.per; });
+      const BEAT = 60 / (S.bpm || 110); if (S.music === "phonk") scenes.beat = BEAT;
+      scenes.forEach((x, k) => { x.per = x.sec || (x.fx === "explode" ? 3.6 : S.sec || 3); if (narr && narr[k]) x.per = Math.min(12, Math.max(x.per, narr[k].duration + 0.55));
+        if (S.music === "phonk" && !x.merged) { // every cut lands on the beat
+          const words = String(x.t || "").split(/\s+/).length + (x.sub ? x.sub.split(/\s+/).length : 0);
+          let beats = x.kind === "intro" ? 6 : x.kind === "end" ? 8 : x.kind === "card" ? (words <= 3 ? 2 : words <= 7 ? 4 : 6) : x.kind === "vs" ? 6 : x.kind === "steps" ? 2 * Math.ceil((3 + (x.items || []).length) / 2) : Math.round(x.per * 0.85 / BEAT / 2) * 2;
+          if (narr && narr[k]) beats = Math.max(beats, Math.ceil(x.per / BEAT / 2) * 2);
+          x.per = Math.max(2, beats) * BEAT; }
+        x.start = acc; acc += x.per; });
       const total = acc + 0.4;
       const nBody = scenes.length - 1;
       const CR = rng(4242); const conf = Array.from({ length: 90 }, (_, k) => { const R = CR; return { x: R() * W, d: R() * H, s: 60 + R() * 140, w: 10 + R() * 10, r: R() * 6, c: CONF_COLS[k % CONF_COLS.length] }; });
@@ -2754,7 +2876,14 @@ window.NOVA.config = {
           drawScene(cA, i - 1, Math.max(0, scenes[i - 1].per - 0.3), t);
           drawScene(cB, i, local, t);
           transition(S.trans[(i - 1) % S.trans.length], local / TRL);
+        } else if (S.cam === "ramp") {
+          // AMV speed ramp: each shot slams in and glides out (ease-out quint, still moving at the cut)
+          drawScene(cA, i, local, t);
+          const q = 1 - Math.pow(1 - Math.min(1, local / (scenes[i].per * 1.35)), 5), dir = i % 2 ? 1 : -1;
+          ctx.fillStyle = "#06040c"; ctx.fillRect(0, 0, W, H);
+          drawT(bufA, 1.2 - 0.18 * q, dir * 0.03 * (1 - q), 0, 0, 1);
         } else drawScene(ctx, i, local, t);
+        if (S.cam === "ramp" && i > 0 && local < 0.35) { ctx.fillStyle = "rgba(255,255,255," + (0.5 * Math.exp(-local * 12)).toFixed(3) + ")"; ctx.fillRect(0, 0, W, H); }
         lastI = i;
         if (t < total) requestAnimationFrame(frame); else setTimeout(() => rec.stop(), 150);
       }
@@ -3924,10 +4053,10 @@ window.NOVA.config = {
   }
   function updateSendState() { sendBtn.disabled = !busy && !promptEl.value.trim() && !(typeof attached !== "undefined" && attached.length); }
 
-  const CAPS = "\n\nNOVA automatically searches the web (Wikipedia and DuckDuckGo) for questions; when results are included in a message, rely on them and cite them. If none are included and you aren't sure of a recent fact, say so and suggest the user ask 'search <topic>'." +
+  const CAPS = "\n\nHow to answer well: work out what the user actually wants (the goal behind the words) and do THAT, not a description of it. For math, logic, code and facts, think it through step by step before answering, then double-check numbers and code. Never make up facts, links, prices or quotes; if you're not sure, say so. Use the web results when they're given and mention the source. Give complete, working code. Match length to the question: short questions get short answers. If a request is truly unclear, ask one quick question; otherwise just do it. If the user says your last answer was wrong, figure out what was wrong and fix it.\n\nNOVA automatically searches the web (Wikipedia and DuckDuckGo) for questions; when results are included in a message, rely on them and cite them. If none are included and you aren't sure of a recent fact, say so and suggest the user ask 'search <topic>'." +
     "\n\nYou can send the user files inside the chat. Only do this when they ask for a file:" +
     "\n- A downloadable file (txt, csv, json, md, html, srt, py, svg, etc.): a code block with language nova-file:filename.ext containing the complete file." +
-    "\n- A video (when asked for a video, reel, TikTok, Short, animation, intro or 'what if' video): ONE code block with language nova-video — never HTML, never code. First line: the title plus ONE style tag that fits the request: {style:promo} (a real tech/app/product ad like ChatGPT's or DuckDuckGo's: full-screen app demo with smooth AMV-style transitions — use it for ANY ad, promo, commercial or product/app/business video. Promo lines: first line = brand intro like 'Meet NOVA. / Your free AI {style:promo}'; 'Ask: a question' followed by 'Answer: a short answer' shows the app being typed in with a zoom-in on the chat bar, then a zoom-out as the answer streams; 'Vs: what others do | what we do' = side-by-side comparison; 'Steps: Title | step 1 | step 2 | step 3' = numbered how-to cards; 'Big line / smaller line' = a card; last line = brand end card like 'NOVA AI / yourlink.com'), {style:ad} (calm, minimal text-only ad), {style:playful} (bright flat colors, bold bouncy words, cheeky humor), {style:whatif} (stickmen, camera shake, booms), {style:facts} (top-10 / countdown with #numbers), {style:tutorial} (Step 1, 2, 3 how-to), {style:motivation} (quotes, typewriter, dark), {style:horror} (scary, fog, red text), {style:gaming} (neon synthwave, fast), {style:sports} (hype highlights), {style:news} (breaking news banner + ticker), {style:kids} (cute, rainbow letters, confetti), {style:celebrate} (birthday/party, gold, confetti), {style:story} (cartoon story with stickmen), {style:nature} (documentary, calm, cinematic bars), {style:lyric} (song lyrics on the beat), {style:comedy} (meme captions, boom on punchlines). Match what the user asked for and don't reuse an earlier video's style. You can't make realistic videos of real people; everything is animated (emoji characters, stickmen, text, backgrounds). Then one scene per line (7-12 scenes, one idea per scene): a caption (max 10 words) plus optional tags. {bg:…} = white, cream, soft (pastel gradient), black, park, space, earth, sun, ocean, city, fire, forest, sky, night, snow, desert, dark, purple. {stick:1} to {stick:3} (what-if style only, or if the user asks for stickmen) = cartoon stickman characters (black round head, colored hoodie) standing on the park path; give colors like {stick:red,blue}. {wave} = they wave. {chars:…} = 1-3 emojis as characters (e.g. {chars:☀️🌍}). {fx:…} = explode, shake, zoom, flash, rain, snow, fire, spin, fall, bounce, walk, glitch. Ad example: 'Meet your new study buddy {style:ad}' / 'Ask anything. Get answers fast. {bg:soft}' / 'Write, plan and learn {bg:white} {chars:✍️📚}' / 'Free. On your phone. {bg:black}'. What-if example: 'What If the Sun Blew Up? {style:whatif}' / 'Meet Sam, he loves sunny days {bg:park} {stick:blue} {wave}' / 'The Sun suddenly explodes {bg:space} {chars:☀️} {fx:explode}'. If the user asks for an ad in a real company's style, copy the feel (pacing, colors, tone) but never use their logo or name it as their official ad. The app animates it into a real MP4 video with camera shake, word-by-word captions, music and boom/whoosh sounds — so never say you can't make videos." +
+    "\n- A video (when asked for a video, reel, TikTok, Short, animation, intro or 'what if' video): ONE code block with language nova-video — never HTML, never code. First line: the title plus ONE style tag that fits the request: {style:promo} (a real tech/app/product ad like ChatGPT's or DuckDuckGo's: full-screen app demo with smooth AMV-style transitions — use it for ANY ad, promo, commercial or product/app/business video. Promo lines: first line = brand intro like 'Meet NOVA. / Your free AI {style:promo}'; 'Ask: a question' followed by 'Answer: a short answer' shows the app being typed in with a zoom-in on the chat bar, then a zoom-out as the answer streams; 'Vs: what others do | what we do' = side-by-side comparison; 'Steps: Title | step 1 | step 2 | step 3' = numbered how-to cards; 'Big line / smaller line' = a card; last line = brand end card like 'NOVA AI / yourlink.com'), {style:ad} (calm, minimal text-only ad), {style:playful} (bright flat colors, bold bouncy words, cheeky humor), {style:whatif} (stickmen, camera shake, booms), {style:facts} (top-10 / countdown with #numbers), {style:tutorial} (Step 1, 2, 3 how-to), {style:motivation} (quotes, typewriter, dark), {style:horror} (scary, fog, red text), {style:gaming} (neon synthwave, fast), {style:sports} (hype highlights), {style:news} (breaking news banner + ticker), {style:kids} (cute, rainbow letters, confetti), {style:celebrate} (birthday/party, gold, confetti), {style:story} (cartoon story with stickmen), {style:nature} (documentary, calm, cinematic bars), {style:lyric} (song lyrics on the beat), {style:comedy} (meme captions, boom on punchlines). Match what the user asked for and don't reuse an earlier video's style. You can't make realistic videos of real people; everything is animated (emoji characters, stickmen, text, backgrounds). Then one scene per line (7-12 scenes, one idea per scene): a caption (max 10 words) plus optional tags. {bg:…} = white, cream, soft (pastel gradient), black, park, space, earth, sun, ocean, city, fire, forest, sky, night, snow, desert, dark, purple. {stick:1} to {stick:3} (what-if style only, or if the user asks for stickmen) = cartoon stickman characters (black round head, colored hoodie) standing on the park path; give colors like {stick:red,blue}. {wave} = they wave. {act:MOVE} = what the stickmen DO in that scene, animated for real: backflip, frontflip, jump, dance, run, walk, punch, kick, spin, cheer, fall, pushup, sit, wave. When the user asks for a stickman (or any character) doing something, ALWAYS answer with a nova-video where the stickman does it ({stick:1} {act:backflip} etc.) — never just describe it in words. {chars:…} = 1-3 emojis as characters (e.g. {chars:☀️🌍}). {fx:…} = explode, shake, zoom, flash, rain, snow, fire, spin, fall, bounce, walk, glitch. Ad example: 'Meet your new study buddy {style:ad}' / 'Ask anything. Get answers fast. {bg:soft}' / 'Write, plan and learn {bg:white} {chars:✍️📚}' / 'Free. On your phone. {bg:black}'. What-if example: 'What If the Sun Blew Up? {style:whatif}' / 'Meet Sam, he loves sunny days {bg:park} {stick:blue} {wave}' / 'The Sun suddenly explodes {bg:space} {chars:☀️} {fx:explode}'. If the user asks for an ad in a real company's style, copy the feel (pacing, colors, tone) but never use their logo or name it as their official ad. The app animates it into a real MP4 video with camera shake, word-by-word captions, music and boom/whoosh sounds — so never say you can't make videos." +
     "\nNOVA also searches YouTube and shows playable video cards, watches YouTube videos from a pasted link (reads the transcript), checks live weather automatically, remembers things when the user says 'remember that…', reads answers aloud with the Listen button, makes voiceovers and AI pictures, and runs HTML code with the Run button." +
     "\n- A voiceover / text-to-speech MP3 (when asked to say something in a voice, make a voiceover, narration, or read text out loud as audio): ONE code block with language nova-voice:VOICE containing ONLY the words to be spoken (no stage directions, no emojis). VOICE is one of narrator, male, female, calm, hype, british, aussie, scary, robot, kid. English only." +
     "\n- A picture / AI image / drawing / logo / wallpaper / thumbnail (when asked to draw, generate or make an image or picture): ONE code block with language nova-image containing a detailed English description of the picture (subject, style, colors, lighting, composition; add 'portrait' for phone wallpapers or 'wide' for thumbnails/banners). Never make pictures of real, named people or anything sexual or violent." +
@@ -4036,6 +4165,9 @@ window.NOVA.config = {
     if (/youtu\.?be/i.test(t)) return false;
     if (/\b(voice ?over|tts|text[- ]to[- ]speech|mp3)\b/i.test(t) && !/\b(video|reel|tiktok|short|animation)\s+(with|that has|and|plus)\b/i.test(t)) return false;
     const howTo = /^(how|why|what(?! if)|where|when|which|is|are|does|explain|tips)\b/i.test(t) && !/\b(can|could|will|would) (you|u)\b/i.test(t);
+    const moves = /\b(back ?flips?|front ?flips?|flips?|danc(e|es|ing)|dab|griddy|jump(s|ing)?|run(s|ning)?|sprint|walk(s|ing)?|punch(es|ing)?|kick(s|ing)?|spin(s|ning)?|cartwheel|push ?ups?|wav(e|es|ing)|fight(s|ing)?|cheer(s|ing)?|fall(s|ing)?)\b/i;
+    if (!howTo && /\b(stick ?(m[ae]n|figures?|guys?)|stickm[ae]n|cartoon (guy|man|character))\b/i.test(t) && (moves.test(t) || /\b(make|create|animate|show|draw|give)\b/i.test(t))) return true;
+    if (!howTo && /\banimat(e|ed|ion)\b/i.test(t) && moves.test(t)) return true;
     if (!howTo && vid.test(t) && /\b(make|create|generate|do|build|give|render|animate|need|want|turn)\b/i.test(t) && !/\b(find|search|show me|look up|watch|summari[sz]e)\b/i.test(t)) return true;
     if (t.length < 80 && /^(ok(ay)?|yes|yeah|yep|sure|bet|do it|go|make|so make|now make|again|redo|another|try again|create)/i.test(t)) {
       const users = (msgs || []).filter((m) => m.role === "user").slice(-4, -1);
@@ -4200,7 +4332,7 @@ window.NOVA.config = {
       if (prevUser && wantsVideo(prevUser.content, cur.messages)) {
         step("Planning the video scenes");
         const last = history[history.length - 1];
-        history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + "\n\n[NOVA: the user wants a video. Reply with one short hype line, then ONE ```nova-video block (title line with the ONE {style:…} tag that fits THIS request — promo for any ad/commercial/product video, ad, playful, whatif, facts, tutorial, motivation, horror, gaming, sports, news, kids, celebrate, story, nature, lyric or comedy — then 7-12 scene lines with tags as described. No stickmen unless it's a what-if/story video or they ask. If web search results are included, use them to match the style the user described). No HTML, no code, no MP4 disclaimers — the app renders it into a real video.]" })]);
+        history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + "\n\n[NOVA: the user wants a video. Reply with one short hype line, then ONE ```nova-video block (title line with the ONE {style:…} tag that fits THIS request — promo for any ad/commercial/product video, ad, playful, whatif, facts, tutorial, motivation, horror, gaming, sports, news, kids, celebrate, story, nature, lyric or comedy — then 7-12 scene lines with tags as described. No stickmen unless it's a what-if/story video or they ask. If they want a stickman/character doing something (backflip, dance, fight…), use {style:story}, put {stick:1} and {act:THE_MOVE} on the scenes (backflip, frontflip, jump, dance, run, walk, punch, kick, spin, cheer, fall, pushup, sit, wave) and show it from a few angles/scenes. If web search results are included, use them to match the style the user described). No HTML, no code, no MP4 disclaimers — the app renders it into a real video.]" })]);
       }
       // watch a YouTube link
       const wid = !inClaudeApp && prevUser ? ytLinkId(prevUser.content) : null;
