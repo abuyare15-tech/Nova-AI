@@ -3157,6 +3157,30 @@ window.NOVA.config = {
     } catch (e) { if (e && e.name === "AbortError") throw e; }
     return (p.fallbackModels || []).map((id) => ({ id, score: p.score(id) })).filter((x) => x.score >= 0);
   }
+  /* keep what NOVA sends small enough for free servers (fixes "413 too large") */
+  function compactMsgs(messages, budget) {
+    const sys = messages[0] && messages[0].role === "system" ? messages[0] : null;
+    const rest = sys ? messages.slice(1) : messages.slice();
+    const shrinkCode = (t) => String(t || "").replace(/```[\s\S]*?```/g, (b) => b.length > 600 ? "[code from earlier, left out]" : b);
+    const cap = (t, n) => (t.length > n ? t.slice(0, Math.floor(n * 0.7)) + "\n…[cut]…\n" + t.slice(-Math.floor(n * 0.3)) : t);
+    let sysTxt = sys ? String(sys.content || "") : "";
+    if (sysTxt.length > budget * 0.35) sysTxt = cap(sysTxt, Math.floor(budget * 0.35));
+    let left = budget - sysTxt.length;
+    const out = [];
+    for (let i = rest.length - 1; i >= 0; i--) {
+      const m = rest[i], last = i === rest.length - 1;
+      let t = String(m.content || "");
+      if (!last) t = shrinkCode(t);
+      t = cap(t, last ? Math.max(2000, Math.floor(left * 0.9)) : Math.min(3000, Math.floor(budget * 0.25)));
+      if (!last && (t.length > left || out.length >= 12)) break;
+      out.unshift({ role: m.role, content: t });
+      left -= t.length;
+    }
+    while (out.length && out[0].role === "assistant") out.shift();
+    return (sys ? [{ role: "system", content: sysTxt }] : []).concat(out);
+  }
+  N.compactMsgs = compactMsgs;
+
   async function* freeLadder(messages, signal, status) {
     const dead = N.ladderDead || (N.ladderDead = {});           // blocked or offline this visit
     const busy = N.store.get("ladderBusy", {});                  // model -> time it can be tried again
@@ -3178,6 +3202,7 @@ window.NOVA.config = {
       let r;
       try { r = await withTimeout(fetch(base + "/chat/completions", { method: "POST", signal, headers, body: JSON.stringify(body) }), 25000); }
       catch (e) { if (e && e.name === "AbortError") throw e; dead[c.p.id] = true; continue; }
+      if (r.status === 413) { body.messages = compactMsgs(messages, 9000); try { r = await fetch(base + "/chat/completions", { method: "POST", signal, headers, body: JSON.stringify(body) }); } catch (e) { if (e && e.name === "AbortError") throw e; continue; } }
       if (r.status === 400 && body.reasoning_effort) { delete body.reasoning_effort; try { r = await fetch(base + "/chat/completions", { method: "POST", signal, headers, body: JSON.stringify(body) }); } catch (e) { if (e && e.name === "AbortError") throw e; continue; } }
       if (!r.ok) {
         const txt = await r.text().catch(() => "");
@@ -3248,7 +3273,8 @@ window.NOVA.config = {
       throw new Error("NOVA isn't connected inside the Claude app yet. Close and reopen NOVA, then tap Allow.");
     }
     status("NOVA AI is thinking…");
-    const messages = [{ role: "system", content: opts.system || N.settings().system }].concat(msgs.map((m) => ({ role: m.role, content: textFor(m) })));
+    const full = [{ role: "system", content: opts.system || N.settings().system }].concat(msgs.map((m) => ({ role: m.role, content: textFor(m) })));
+    const messages = compactMsgs(full, 28000);
     // ===== The free model ladder: strongest free model first; when one runs out for the day (or is busy),
     // NOVA drops to the next one, all the way down to the original free model (Pollinations) at the bottom. =====
     for await (const piece of freeLadder(messages, signal, status)) {
@@ -3256,9 +3282,11 @@ window.NOVA.config = {
       yield piece;
     }
     status("NOVA AI is thinking…");
+    const small = compactMsgs(full, 12000), tiny = compactMsgs(full, 5000);
     const tries = [
-      ["https://text.pollinations.ai/openai/chat/completions", { model: "gpt-oss-20b", stream: true, messages }],
-      ["https://text.pollinations.ai/openai", { model: "openai", stream: true, referrer: "nova-ai", messages }]
+      ["https://text.pollinations.ai/openai/chat/completions", { model: "gpt-oss-20b", stream: true, messages: small }],
+      ["https://text.pollinations.ai/openai/chat/completions", { model: "gpt-oss-20b", stream: true, messages: tiny }],
+      ["https://text.pollinations.ai/openai", { model: "openai", stream: true, referrer: "nova-ai", messages: tiny }]
     ];
     let res = null, lastStatus = 0;
     for (const [url, body] of tries) {
