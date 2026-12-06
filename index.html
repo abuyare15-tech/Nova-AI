@@ -897,6 +897,21 @@ dialog fieldset { min-width: 0; max-width: 100%; }
 #ytWait { display: none; }
 #ytWait.show { display: block; position: fixed; right: 12px; top: calc(138px + env(safe-area-inset-top, 0px)); width: 210px; padding: 10px 12px; border-radius: 14px; background: rgba(var(--bg-rgb), .92); border: 1px solid rgba(var(--a-rgb), .7); color: var(--fg); font-size: 12.5px; line-height: 1.35; box-shadow: 0 0 18px rgba(var(--a-rgb), .4); animation: none; z-index: 41; }
 
+/* v47: tables, quotes, dividers in answers */
+.msg .tbl{overflow-x:auto;margin:10px 0;border:1px solid rgba(255,255,255,.12);border-radius:12px;-webkit-overflow-scrolling:touch}
+.msg .tbl table{border-collapse:collapse;width:100%;font-size:14px;min-width:max-content}
+.msg .tbl th,.msg .tbl td{padding:8px 12px;text-align:left;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top}
+.msg .tbl th{background:color-mix(in srgb,var(--accent,#a855f7) 22%,transparent);font-weight:700}
+.msg .tbl tr:last-child td{border-bottom:0}
+.msg blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid var(--accent,#a855f7);opacity:.9}
+.msg hr{border:0;border-top:1px solid rgba(255,255,255,.15);margin:14px 0}
+
+/* v48: voice + picture cards */
+.gen-media img{width:100%;border-radius:14px;display:block}
+.gen-media audio{width:100%}
+.gen-voice{background:rgba(255,255,255,.06);color:inherit;border:1px solid rgba(255,255,255,.15);border-radius:10px;padding:8px;font:inherit;font-size:14px;max-width:100%}
+.gen-acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+
 </style>
 </head>
 <body>
@@ -1824,6 +1839,125 @@ window.NOVA.config = {
 
 </script>
 <script>
+/* NOVA AI — free voices (no keys). N.tts(text, voice) → MP3 Blob. N.ttsBuffers(text, voice, ac) → AudioBuffers for videos.
+   Tries several free voice services in order; if all are down, the caller falls back to the phone's own voice. */
+(function () {
+  "use strict";
+  const N = window.NOVA = window.NOVA || {};
+  // one NOVA voice → the matching voice on each free service
+  const VOICES = {
+    narrator: { label: "🎙️ Narrator (deep storyteller)", tt: "en_male_narration", se: "Brian", po: "onyx" },
+    male:     { label: "🧔 Male (clear)",                 tt: "en_us_006",         se: "Matthew", po: "echo" },
+    female:   { label: "👩 Female (friendly)",            tt: "en_us_001",         se: "Joanna", po: "nova" },
+    calm:     { label: "🌙 Calm (soft female)",           tt: "en_female_emotional", se: "Salli", po: "shimmer" },
+    hype:     { label: "🔥 Hype (energetic)",             tt: "en_male_funny",     se: "Joey", po: "fable" },
+    british:  { label: "🇬🇧 British",                     tt: "en_uk_001",         se: "Brian", po: "fable" },
+    aussie:   { label: "🇦🇺 Australian",                  tt: "en_au_001",         se: "Russell", po: "alloy" },
+    scary:    { label: "👻 Scary (ghost)",                tt: "en_us_ghostface",   se: "Russell", po: "onyx" },
+    robot:    { label: "🤖 Robot",                        tt: "en_us_c3po",        se: "Joey", po: "alloy" },
+    kid:      { label: "🧒 Kid-friendly",                 tt: "en_us_rocket",      se: "Ivy", po: "nova" }
+  };
+  const ALIASES = [
+    [/narrat|story|deep|documentary|movie|trailer|what.?if/, "narrator"], [/scary|horror|ghost|creepy/, "scary"],
+    [/hype|energ|excit|sport|gaming|loud|funny/, "hype"], [/calm|soft|relax|sooth|asmr|meditat/, "calm"],
+    [/brit|uk|english accent|london/, "british"], [/aus/, "aussie"], [/robot|ai voice|c3po/, "robot"],
+    [/kid|child|cartoon|cute/, "kid"], [/female|woman|girl|lady|she/, "female"], [/male|man|guy|boy|he\b/, "male"]
+  ];
+  function voiceId(v) {
+    v = String(v || "").toLowerCase().trim();
+    if (VOICES[v]) return v;
+    for (const [re, id] of ALIASES) if (re.test(v)) return id;
+    return "narrator";
+  }
+  N.VOICES = VOICES; N.voiceId = voiceId;
+
+  // split long text into pieces the free services accept (~280 chars, on sentence breaks)
+  function pieces(text, max) {
+    max = max || 280;
+    const out = []; let cur = "";
+    String(text).replace(/\s+/g, " ").trim().split(/(?<=[.!?…])\s+/).forEach((s) => {
+      while (s.length > max) { const cut = s.lastIndexOf(" ", max) > 40 ? s.lastIndexOf(" ", max) : max; if (cur) { out.push(cur); cur = ""; } out.push(s.slice(0, cut)); s = s.slice(cut).trim(); }
+      if ((cur + " " + s).trim().length > max) { if (cur) out.push(cur); cur = s; } else cur = (cur + " " + s).trim();
+    });
+    if (cur) out.push(cur);
+    return out.filter((x) => /[\p{L}\p{N}]/u.test(x));
+  }
+  const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+  const b64Blob = (b64) => { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: "audio/mpeg" }); };
+  async function okAudio(r) {
+    if (!r.ok) throw new Error("voice " + r.status);
+    const b = await r.blob();
+    if (b.size < 600 || /json|html|text/.test(b.type)) throw new Error("no audio");
+    return b.type ? b : new Blob([b], { type: "audio/mpeg" });
+  }
+  // each service: (piece, voice) → Blob
+  const SERVICES = [
+    { id: "tiktok", fn: async (t, v) => {
+      for (const host of ["https://tiktok-tts.weilnet.workers.dev/api/generation", "https://tiktok-tts.cyclic.app/api/generation"]) {
+        try {
+          const r = await timeout(fetch(host, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: t, voice: v.tt }) }), 15000);
+          const j = await r.json();
+          if (j && j.data) return b64Blob(j.data);
+        } catch (e) { /* next */ }
+      }
+      throw new Error("tiktok down");
+    } },
+    { id: "se", fn: async (t, v) => okAudio(await timeout(fetch("https://api.streamelements.com/kappa/v2/speech?voice=" + v.se + "&text=" + encodeURIComponent(t)), 15000)) },
+    { id: "po", fn: async (t, v) => okAudio(await timeout(fetch("https://text.pollinations.ai/" + encodeURIComponent("Say exactly this, nothing else: " + t) + "?model=openai-audio&voice=" + v.po + "&referrer=nova-ai"), 30000)) }
+  ];
+  const deadSvc = {};
+  // returns one Blob per piece (all from the same service so the voice doesn't change mid-way)
+  async function speakPieces(text, voice) {
+    const v = VOICES[voiceId(voice)], parts = pieces(text);
+    if (!parts.length) throw new Error("There's no text to read.");
+    let lastErr;
+    for (const s of SERVICES) {
+      if (deadSvc[s.id] > Date.now()) continue;
+      try {
+        const blobs = [];
+        for (let i = 0; i < parts.length; i += 3) blobs.push(...await Promise.all(parts.slice(i, i + 3).map((p) => s.fn(p, v))));
+        return blobs;
+      } catch (e) { lastErr = e; deadSvc[s.id] = Date.now() + 5 * 60000; }
+    }
+    throw new Error("The free voice servers aren't answering right now. Try again in a few minutes, or tap ▶ Phone voice to hear it now.");
+  }
+  N.tts = async (text, voice) => new Blob(await speakPieces(text, voice), { type: "audio/mpeg" });
+  // for videos: one AudioBuffer per text (null if that line failed)
+  N.ttsBuffers = async (texts, voice, ac) => {
+    const out = [];
+    for (let i = 0; i < texts.length; i += 3) {
+      const got = await Promise.all(texts.slice(i, i + 3).map(async (t) => {
+        if (!t || !/[\p{L}\p{N}]/u.test(t)) return null;
+        const blobs = await speakPieces(t, voice);
+        const bufs = [];
+        for (const b of blobs) bufs.push(await ac.decodeAudioData(await b.arrayBuffer()));
+        if (bufs.length === 1) return bufs[0];
+        const len = bufs.reduce((a, b) => a + b.length, 0), one = ac.createBuffer(1, len, bufs[0].sampleRate);
+        let off = 0; bufs.forEach((b) => { one.getChannelData(0).set(b.getChannelData(0), off); off += b.length; });
+        return one;
+      }));
+      out.push(...got);
+      if (i === 0 && got.every((x) => !x) && texts.length > 3) throw new Error("voice down");
+    }
+    return out;
+  };
+  // phone voice (plays live, can't be saved as a file)
+  N.phoneSpeak = (text, voice) => {
+    if (!("speechSynthesis" in window)) return false;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(String(text).slice(0, 4000));
+    const id = voiceId(voice), vs = speechSynthesis.getVoices().filter((x) => /^en/i.test(x.lang));
+    const want = /female|calm|kid/.test(id) ? /female|samantha|zira|karen|victoria|google us english/i : /british/.test(id) ? /uk|daniel|british/i : /male|daniel|alex|fred|david/i;
+    u.voice = vs.find((x) => want.test(x.name)) || vs[0] || null;
+    u.rate = id === "hype" ? 1.12 : id === "calm" || id === "narrator" ? 0.92 : 1;
+    u.pitch = id === "kid" ? 1.5 : id === "scary" ? 0.6 : id === "narrator" ? 0.85 : 1;
+    speechSynthesis.speak(u);
+    return true;
+  };
+})();
+
+</script>
+<script>
 /* NOVA AI — turns a short scene script into an animated video (backgrounds, emoji characters, effects, captions), right on the device.
    Script: first line = title. Each next line = one scene: caption text plus optional tags
    {bg:space} {chars:☀️🌍} {fx:explode} {sec:3}  */
@@ -2114,7 +2248,7 @@ window.NOVA.config = {
   function noiseBuf(ac) { const b = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; }
   function scheduleSound(ac, out, scenes, total, S) {
     const t0 = ac.currentTime + 0.05, nb = noiseBuf(ac), mood = S.music, bpm = S.bpm || 110, beat = 60 / bpm;
-    const master = ac.createGain(); master.gain.setValueAtTime(0.9, t0); master.gain.setValueAtTime(0.9, t0 + Math.max(0, total - 1.2)); master.gain.linearRampToValueAtTime(0, t0 + total); master.connect(out);
+    const mv = S.duck ? 0.32 : 0.9; const master = ac.createGain(); master.gain.setValueAtTime(mv, t0); master.gain.setValueAtTime(mv, t0 + Math.max(0, total - 1.2)); master.gain.linearRampToValueAtTime(0, t0 + total); master.connect(out);
     const comp = ac.createDynamicsCompressor(); comp.connect(master);
     const minor = [[220, 261.6, 329.6], [174.6, 220, 261.6], [196, 246.9, 293.7], [164.8, 196, 246.9]];
     const major = [[261.6, 329.6, 392], [220, 261.6, 329.6], [174.6, 220, 261.6], [196, 246.9, 293.7]];
@@ -2384,8 +2518,18 @@ window.NOVA.config = {
       if (!scenes[0].bg) scenes[0].bg = (scenes.find((x) => x.bg) || {}).bg || "";
       for (let k = 1; k < scenes.length; k++) if (!scenes[k].bg) scenes[k].bg = scenes[k - 1].bg;
       if (style === "promo") { for (let k = scenes.length - 1; k > 0; k--) if (scenes[k].merged) scenes.splice(k, 1); }
+      (async () => {
+      // narrator voice: {voice:narrator} on the title line (or {narrate})
+      const vm = script.match(/[{\[]\s*(?:voice|narrator|narrate|vo)\s*(?::\s*([^}\]]*))?[}\]]/i);
+      let narr = null, narrNote = "";
+      if (vm && N.ttsBuffers && ac && dest0()) {
+        if (N.videoStatus) N.videoStatus("Recording the narrator voice…");
+        const say = scenes.map((x) => (x.kind === "ask" ? x.q + (x.answer ? ". " + x.answer : "") : x.kind === "steps" ? x.title + ". " + x.items.join(". ") : x.kind === "vs" ? x.them + ". " + x.us : x.t || "").replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu, "").replace(/\s*\/\s*/g, ". ").trim());
+        try { narr = await N.ttsBuffers(say, vm[1] || "narrator", ac); } catch (e) { narr = null; narrNote = "voice servers busy, made it without the narrator"; }
+      }
+      function dest0() { return withAudio && /mp4a|opus/.test(mime); }
       let acc = 0;
-      scenes.forEach((x) => { x.per = x.sec || (x.fx === "explode" ? 3.6 : S.sec || 3); x.start = acc; acc += x.per; });
+      scenes.forEach((x, k) => { x.per = x.sec || (x.fx === "explode" ? 3.6 : S.sec || 3); if (narr && narr[k]) x.per = Math.min(12, Math.max(x.per, narr[k].duration + 0.55)); x.start = acc; acc += x.per; });
       const total = acc + 0.4;
       const nBody = scenes.length - 1;
       const CR = rng(4242); const conf = Array.from({ length: 90 }, (_, k) => { const R = CR; return { x: R() * W, d: R() * H, s: 60 + R() * 140, w: 10 + R() * 10, r: R() * 6, c: CONF_COLS[k % CONF_COLS.length] }; });
@@ -2397,7 +2541,7 @@ window.NOVA.config = {
       rec.onstop = () => {
         const type = mime.split(";")[0];
         const blob = new Blob(chunks, { type });
-        resolve({ url: URL.createObjectURL(blob), ext: type === "video/mp4" ? "mp4" : "webm", size: blob.size, style });
+        resolve({ url: URL.createObjectURL(blob), ext: type === "video/mp4" ? "mp4" : "webm", size: blob.size, style, narrated: !!(narr && narr.some(Boolean)), note: narrNote });
       };
       const font = (w, size) => w + " " + size + "px " + (S.serif ? "Georgia, 'Times New Roman', serif" : S.cap === "meme" ? "Impact, 'Arial Black', sans-serif" : S.cap === "bouncy" ? "'Comic Sans MS', 'Chalkboard SE', 'Baloo 2', Inter, sans-serif" : "Inter, system-ui, -apple-system, sans-serif");
       let mctx = ctx;
@@ -2577,8 +2721,13 @@ window.NOVA.config = {
         if (t < total) requestAnimationFrame(frame); else setTimeout(() => rec.stop(), 150);
       }
       rec.start(250);
-      if (dest) { try { scheduleSound(ac, dest, scenes, total, S); } catch (e) {} }
+      if (dest) { try { scheduleSound(ac, dest, scenes, total, narr ? Object.assign({}, S, { duck: true }) : S); } catch (e) {} }
+      if (dest && narr) {
+        const at0 = ac.currentTime + 0.05, vg = ac.createGain(); vg.gain.value = 1.15; vg.connect(dest);
+        scenes.forEach((x, k) => { if (!narr[k]) return; const src = ac.createBufferSource(); src.buffer = narr[k]; src.connect(vg); src.start(at0 + x.start + 0.25); });
+      }
       requestAnimationFrame(frame);
+      })().catch(reject);
     });
   };
 })();
@@ -2629,7 +2778,9 @@ window.NOVA.config = {
     s = esc(s)
       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
       .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>")
-      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      .replace(/~~([^~\n]+)~~/g, "<s>$1</s>")
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,!?;:'"])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
     return s.replace(/\u0000(\d+)\u0000/g, (_, k) => "<code>" + esc(codes[+k]) + "</code>");
   }
   function blocks(text) {
@@ -2637,11 +2788,23 @@ window.NOVA.config = {
     let html = "", list = null, para = [];
     const flushP = () => { if (para.length) { html += "<p>" + para.map(inline).join("<br>") + "</p>"; para = []; } };
     const flushL = () => { if (list) { html += "<" + list.t + ">" + list.items.map((x) => "<li>" + inline(x) + "</li>").join("") + "</" + list.t + ">"; list = null; } };
-    for (const raw of lines) {
-      const line = raw.replace(/\s+$/, "");
+    const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li].replace(/\s+$/, "");
       let m;
       if (!line.trim()) { flushP(); flushL(); continue; }
-      if ((m = line.match(/^(#{1,3})\s+(.*)$/))) { flushP(); flushL(); const h = m[1].length; html += "<h" + h + ">" + inline(m[2]) + "</h" + h + ">"; continue; }
+      // table: | a | b |  then  |---|---|
+      if (/\|/.test(line) && li + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[li + 1])) {
+        flushP(); flushL();
+        const head = cells(line); let body = ""; li += 2;
+        while (li < lines.length && /\|/.test(lines[li]) && lines[li].trim()) { const r = cells(lines[li]); body += "<tr>" + head.map((_, k) => "<td>" + inline(r[k] || "") + "</td>").join("") + "</tr>"; li++; }
+        li--;
+        html += '<div class="tbl"><table><thead><tr>' + head.map((h) => "<th>" + inline(h) + "</th>").join("") + "</tr></thead><tbody>" + body + "</tbody></table></div>";
+        continue;
+      }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flushP(); flushL(); html += "<hr>"; continue; }
+      if ((m = line.match(/^\s*>\s?(.*)$/))) { flushP(); flushL(); html += "<blockquote>" + inline(m[1]) + "</blockquote>"; continue; }
+      if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { flushP(); flushL(); const h = Math.min(3, m[1].length); html += "<h" + h + ">" + inline(m[2]) + "</h" + h + ">"; continue; }
       if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) { flushP(); if (!list || list.t !== "ul") { flushL(); list = { t: "ul", items: [] }; } list.items.push(m[1]); continue; }
       if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { flushP(); if (!list || list.t !== "ol") { flushL(); list = { t: "ol", items: [] }; } list.items.push(m[1]); continue; }
       flushL();
@@ -2685,7 +2848,7 @@ window.NOVA.config = {
   /* Cards for media the AI asks to create. Filled in by hydrateGen() once the reply is finished. */
   const GEN_LABEL = { image: "Image", voice: "Voiceover (mp3)", video: "Video", file: "File" };
   function genCard(kind, name, body, idx, open) {
-    const fname = kind === "file" ? (name || "nova-file.txt").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 80) : "";
+    const fname = kind === "file" ? (name || "nova-file.txt").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 80) : kind === "voice" ? (name || "narrator") : "";
     const label = kind === "file" ? fname : GEN_LABEL[kind];
     const icon = { image: "🖼️", voice: "🎙️", video: "🎬", file: "📄" }[kind];
     const sub = kind === "file" ? N.files.fmtSize(new Blob([body]).size) : body.slice(0, 140) + (body.length > 140 ? "…" : "");
@@ -3208,7 +3371,7 @@ window.NOVA.config = {
         const txt = await r.text().catch(() => "");
         const daily = /day|daily|quota|exhaust|free-models-per-day|RESOURCE_EXHAUSTED|per_day|credits/i.test(txt);
         if (r.status === 401 || r.status === 403) dead[c.p.id] = true;
-        busy[tag] = Date.now() + (r.status === 429 ? (daily ? 6 * 3600000 : 60000) : r.status === 402 ? 12 * 3600000 : 10 * 60000);
+        busy[tag] = Date.now() + (r.status === 429 ? (daily ? 6 * 3600000 : 60000) : r.status === 402 ? 12 * 3600000 : r.status >= 500 ? 60000 : 10 * 60000);
         N.store.set("ladderBusy", busy);
         continue;
       }
@@ -3727,8 +3890,11 @@ window.NOVA.config = {
     "\n\nYou can send the user files inside the chat. Only do this when they ask for a file:" +
     "\n- A downloadable file (txt, csv, json, md, html, srt, py, svg, etc.): a code block with language nova-file:filename.ext containing the complete file." +
     "\n- A video (when asked for a video, reel, TikTok, Short, animation, intro or 'what if' video): ONE code block with language nova-video — never HTML, never code. First line: the title plus ONE style tag that fits the request: {style:promo} (a real tech/app/product ad like ChatGPT's or DuckDuckGo's: full-screen app demo with smooth AMV-style transitions — use it for ANY ad, promo, commercial or product/app/business video. Promo lines: first line = brand intro like 'Meet NOVA. / Your free AI {style:promo}'; 'Ask: a question' followed by 'Answer: a short answer' shows the app being typed in with a zoom-in on the chat bar, then a zoom-out as the answer streams; 'Vs: what others do | what we do' = side-by-side comparison; 'Steps: Title | step 1 | step 2 | step 3' = numbered how-to cards; 'Big line / smaller line' = a card; last line = brand end card like 'NOVA AI / yourlink.com'), {style:ad} (calm, minimal text-only ad), {style:playful} (bright flat colors, bold bouncy words, cheeky humor), {style:whatif} (stickmen, camera shake, booms), {style:facts} (top-10 / countdown with #numbers), {style:tutorial} (Step 1, 2, 3 how-to), {style:motivation} (quotes, typewriter, dark), {style:horror} (scary, fog, red text), {style:gaming} (neon synthwave, fast), {style:sports} (hype highlights), {style:news} (breaking news banner + ticker), {style:kids} (cute, rainbow letters, confetti), {style:celebrate} (birthday/party, gold, confetti), {style:story} (cartoon story with stickmen), {style:nature} (documentary, calm, cinematic bars), {style:lyric} (song lyrics on the beat), {style:comedy} (meme captions, boom on punchlines). Match what the user asked for and don't reuse an earlier video's style. You can't make realistic videos of real people; everything is animated (emoji characters, stickmen, text, backgrounds). Then one scene per line (7-12 scenes, one idea per scene): a caption (max 10 words) plus optional tags. {bg:…} = white, cream, soft (pastel gradient), black, park, space, earth, sun, ocean, city, fire, forest, sky, night, snow, desert, dark, purple. {stick:1} to {stick:3} (what-if style only, or if the user asks for stickmen) = cartoon stickman characters (black round head, colored hoodie) standing on the park path; give colors like {stick:red,blue}. {wave} = they wave. {chars:…} = 1-3 emojis as characters (e.g. {chars:☀️🌍}). {fx:…} = explode, shake, zoom, flash, rain, snow, fire, spin, fall, bounce, walk, glitch. Ad example: 'Meet your new study buddy {style:ad}' / 'Ask anything. Get answers fast. {bg:soft}' / 'Write, plan and learn {bg:white} {chars:✍️📚}' / 'Free. On your phone. {bg:black}'. What-if example: 'What If the Sun Blew Up? {style:whatif}' / 'Meet Sam, he loves sunny days {bg:park} {stick:blue} {wave}' / 'The Sun suddenly explodes {bg:space} {chars:☀️} {fx:explode}'. If the user asks for an ad in a real company's style, copy the feel (pacing, colors, tone) but never use their logo or name it as their official ad. The app animates it into a real MP4 video with camera shake, word-by-word captions, music and boom/whoosh sounds — so never say you can't make videos." +
-    "\nNOVA also searches YouTube and shows playable video cards, watches YouTube videos from a pasted link (reads the transcript), checks live weather automatically, remembers things when the user says 'remember that…', reads answers aloud with the Listen button, and runs HTML code with the Run button." +
-    "\nYou can't create AI photos or voice MP3 files; say so kindly if asked, and offer a video, a file or text instead. The app turns these blocks into real files. The user can also attach files; you'll see them as [Attached file …] sections.";
+    "\nNOVA also searches YouTube and shows playable video cards, watches YouTube videos from a pasted link (reads the transcript), checks live weather automatically, remembers things when the user says 'remember that…', reads answers aloud with the Listen button, makes voiceovers and AI pictures, and runs HTML code with the Run button." +
+    "\n- A voiceover / text-to-speech MP3 (when asked to say something in a voice, make a voiceover, narration, or read text out loud as audio): ONE code block with language nova-voice:VOICE containing ONLY the words to be spoken (no stage directions, no emojis). VOICE is one of narrator, male, female, calm, hype, british, aussie, scary, robot, kid. English only." +
+    "\n- A picture / AI image / drawing / logo / wallpaper / thumbnail (when asked to draw, generate or make an image or picture): ONE code block with language nova-image containing a detailed English description of the picture (subject, style, colors, lighting, composition; add 'portrait' for phone wallpapers or 'wide' for thumbnails/banners). Never make pictures of real, named people or anything sexual or violent." +
+    "\n- Videos can have a narrator: put {voice:VOICE} on the video's title line (same voices as above) when the user asks for narration/voice/voiceover, and by default for whatif, story, facts, tutorial, nature, news and horror videos. Keep each scene caption a short spoken sentence then." +
+    "\nThe app turns these blocks into real files. The user can also attach files; you'll see them as [Attached file …] sections.";
 
   /* ================= web search (free: Wikipedia + DuckDuckGo, no key) ================= */
   function searchQuery(text) {
@@ -3737,6 +3903,7 @@ window.NOVA.config = {
     const m = t.match(/^(?:please\s+)?(?:search(?:\s+(?:the\s+web|online|google|for))?|look\s+up|google|find\s+info(?:rmation)?\s+(?:on|about))\s*:?\s+(.+)/i);
     if (m) return m[1].replace(/[?.!]+$/, "");
     if (/\b(code|html|css|javascript|write me|make me|build|create|translate|rewrite|fix)\b/i.test(t)) return null;
+    if (/^[^a-z]*(what('?s| is)\s+)?[\d\s.,()+\-*\/x×÷^%=]+(times|plus|minus|divided by|squared|percent of|[\d\s.,()+\-*\/x×÷^%=])*\??$/i.test(t) || /\b\d+(\.\d+)?\s*(%\s*of|times|plus|minus|divided by|x|\*|\/|\+|-)\s*\d/i.test(t)) return null;
     if (/\b(who|what|when|where|which|how (many|much|old|tall|far|long|does|did)|why did|latest|news|today|current|right now|population|capital of|president|ceo|founded|born|died|released|price of|weather)\b/i.test(t) && t.length > 8) {
       return t.replace(/^(hey|yo|bro|nova)[,\s]+/i, "").replace(/[?.!]+$/, "")
         .replace(/^(can you tell me|do you know|tell me)\s+/i, "")
@@ -3814,11 +3981,24 @@ window.NOVA.config = {
     });
   }
 
+  function wantsVoice(text) {
+    const t = (text || "").trim();
+    if (/^(how|why|what|where|when|which|is|are|does|explain)\b/i.test(t) && !/\b(can|could|will|would) (you|u)\b/i.test(t)) return false;
+    return /\b(voice ?over|voiceover|text[- ]to[- ]speech|tts|narrat(e|ion|or)|mp3|audio (file|clip|version)|read (this|it|that) (out loud|aloud)|say (this|it|that|".+"|'.+')|in a (deep|scary|british|female|male|calm|hype|robot|kid|girl|guy)[\w ]{0,12} voice|(make|give|create|record|generate) (me )?(a |an )?(voice|audio))\b/i.test(t);
+  }
+  function wantsImage(text) {
+    const t = (text || "").trim();
+    if (/^(how|why|what|where|when|which|is|are|does|explain)\b/i.test(t) && !/\b(can|could|will|would) (you|u)\b/i.test(t)) return false;
+    if (/\b(website|html|code|svg|css)\b/i.test(t)) return false;
+    return /\b(draw|paint|sketch)\b|\b(make|create|generate|give|design|show)\b.{0,25}\b(image|picture|pic|photo|drawing|wallpaper|logo|thumbnail|poster|art|artwork|illustration|banner|pfp|profile pic)\b/i.test(t);
+  }
   function wantsVideo(text, msgs) {
     const t = (text || "").trim();
     const vid = /\b(video|vid|vids|reel|reels|tiktok|short|shorts|clip|animation|animate|intro|outro|movie|cartoon|ad|ads|commercial|promo|trailer|montage|edit)\b/i;
     if (/youtu\.?be/i.test(t)) return false;
-    if (vid.test(t) && /\b(make|create|generate|do|build|give|render|animate|need|want|turn)\b/i.test(t) && !/\b(find|search|show me|look up|watch|summari[sz]e)\b/i.test(t)) return true;
+    if (/\b(voice ?over|tts|text[- ]to[- ]speech|mp3)\b/i.test(t) && !/\b(video|reel|tiktok|short|animation)\s+(with|that has|and|plus)\b/i.test(t)) return false;
+    const howTo = /^(how|why|what(?! if)|where|when|which|is|are|does|explain|tips)\b/i.test(t) && !/\b(can|could|will|would) (you|u)\b/i.test(t);
+    if (!howTo && vid.test(t) && /\b(make|create|generate|do|build|give|render|animate|need|want|turn)\b/i.test(t) && !/\b(find|search|show me|look up|watch|summari[sz]e)\b/i.test(t)) return true;
     if (t.length < 80 && /^(ok(ay)?|yes|yeah|yep|sure|bet|do it|go|make|so make|now make|again|redo|another|try again|create)/i.test(t)) {
       const users = (msgs || []).filter((m) => m.role === "user").slice(-4, -1);
       return users.some((m) => vid.test(m.content || "") && !/youtu\.?be|youtube|\byt\b|\bwatch\b/i.test(m.content || ""));
@@ -3967,6 +4147,16 @@ window.NOVA.config = {
           const last = history[history.length - 1];
           history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + searchNote })]);
         } else step("No results found", "answering from what NOVA knows");
+      }
+      // voiceover / picture requests → force their formats
+      if (prevUser && !wantsVideo(prevUser.content, cur.messages)) {
+        const kindAsk = wantsVoice(prevUser.content) ? "voice" : wantsImage(prevUser.content) ? "image" : "";
+        if (kindAsk) {
+          step(kindAsk === "voice" ? "Getting the voice ready" : "Planning the picture");
+          const last = history[history.length - 1];
+          const hint = kindAsk === "voice" ? "\n\n[NOVA: the user wants a voiceover. Reply with one short line, then ONE ```nova-voice:VOICE block (narrator, male, female, calm, hype, british, aussie, scary, robot or kid — pick what they asked for) containing only the exact words to speak. If they gave the words, use them exactly. The app turns it into an MP3.]" : "\n\n[NOVA: the user wants a picture. Reply with one short line, then ONE ```nova-image block with a detailed English description of the picture (subject, style, colors, lighting). The app draws it.]";
+          history = history.slice(0, -1).concat([Object.assign({}, last, { content: (last.content || "") + hint })]);
+        }
       }
       // video requests → force the nova-video format
       if (prevUser && wantsVideo(prevUser.content, cur.messages)) {
@@ -4228,10 +4418,23 @@ window.NOVA.config = {
           const now = genState.get(key);
           if (now.status === "busy") box.innerHTML = '<span class="gen-wait"><span class="spin"></span>Recording your video…</span>';
           else if (now.status === "error") box.innerHTML = '<p class="gen-note bad">' + esc(now.err) + "</p>";
-          else box.innerHTML = '<div class="gen-media"><video src="' + esc(now.url) + '" controls playsinline></video></div><div class="gen-acts"><button type="button" class="tb-btn primary" data-act="gendl" data-k="' + esc(key) + '">⬇ Download ' + esc(now.ext.toUpperCase()) + "</button></div>";
+          else box.innerHTML = '<div class="gen-media"><video src="' + esc(now.url) + '" controls playsinline></video></div>' + (now.note ? '<p class="gen-note">🎙️ ' + esc(now.note) + "</p>" : now.narrated ? '<p class="gen-note">🎙️ With narrator voice</p>' : "") + '<div class="gen-acts"><button type="button" class="tb-btn primary" data-act="gendl" data-k="' + esc(key) + '">⬇ Download ' + esc(now.ext.toUpperCase()) + "</button></div>";
           return;
         }
-        if (st.status !== "done") { box.innerHTML = '<p class="gen-note">NOVA AI can\'t make pictures or voice files yet. Ask for a video or a file instead.</p>'; return; }
+        if (kind === "voice" || kind === "image") {
+          if (st.status === "idle") startGen(key, kind, src, kind === "voice" ? N.voiceId(g.dataset.name) : "");
+          const now = genState.get(key) || st;
+          if (now.status === "busy") { box.innerHTML = '<span class="gen-wait"><span class="spin"></span>' + (kind === "voice" ? "Recording the voice…" : "Painting your picture… (10-30s)") + "</span>"; return; }
+          const vSel = kind === "voice" ? '<select class="gen-voice" data-k="' + esc(key) + '">' + Object.keys(N.VOICES).map((v) => '<option value="' + v + '"' + (v === now.voice ? " selected" : "") + ">" + esc(N.VOICES[v].label) + "</option>").join("") + "</select>" : "";
+          if (now.status === "error") {
+            box.innerHTML = '<p class="gen-note bad">' + esc(now.err) + '</p><div class="gen-acts">' + vSel + '<button type="button" class="tb-btn primary" data-act="genredo" data-k="' + esc(key) + '">Try again</button>' + (kind === "voice" ? '<button type="button" class="tb-btn" data-act="genphone" data-k="' + esc(key) + '">▶ Phone voice</button>' : "") + "</div>";
+            return;
+          }
+          const media = kind === "image" ? '<img src="' + esc(now.url) + '" alt="AI picture" loading="lazy">' : '<audio src="' + esc(now.url) + '" controls></audio>';
+          box.innerHTML = '<div class="gen-media">' + media + '</div><div class="gen-acts">' + vSel + '<button type="button" class="tb-btn primary" data-act="gendl" data-k="' + esc(key) + '">⬇ Download ' + (kind === "voice" ? "MP3" : "picture") + '</button><button type="button" class="tb-btn" data-act="genredo" data-k="' + esc(key) + '">↻ ' + (kind === "voice" ? "Redo" : "New version") + "</button></div>";
+          return;
+        }
+        if (st.status !== "done") { box.innerHTML = '<p class="gen-note">NOVA AI can\'t make that yet. Ask for a video, voiceover, picture or file instead.</p>'; return; }
         if (st.status === "busy") box.innerHTML = '<span class="gen-wait"><span class="spin"></span>' + (kind === "video" ? "Creating your video… this can take a few minutes." : kind === "voice" ? "Recording…" : "Creating…") + "</span>";
         else if (st.status === "done") {
           const media = kind === "image" ? '<img src="' + esc(st.url) + '" alt="AI image">' : kind === "voice" ? '<audio src="' + esc(st.url) + '" controls></audio>' : '<video src="' + esc(st.url) + '" controls playsinline></video>';
@@ -4246,18 +4449,26 @@ window.NOVA.config = {
       });
     });
   }
-  async function startGen(key, kind, src) {
-    genState.set(key, { status: "busy" });
+  async function startGen(key, kind, src, voice) {
+    const prev = genState.get(key) || {};
+    genState.set(key, { status: "busy", voice: voice || prev.voice });
+    hydrateGen();
     try {
-      let el;
-      if (kind === "image") el = await puter.ai.txt2img(src, { model: "gpt-image-2.5-flare", quality: "low" });
-      else if (kind === "voice") el = await puter.ai.txt2speech(src.slice(0, 2900), { provider: "aws-polly", voice: "Matthew", engine: "neural", language: "en-US" });
-      else el = await puter.ai.txt2vid(src, { seconds: 5 });
-      const url = (el && (el.src || String(el))) || "";
-      if (!url) throw new Error("Nothing came back. Try again.");
-      genState.set(key, { status: "done", url });
+      if (kind === "voice") {
+        const v = voice || prev.voice || "narrator";
+        const blob = await N.tts(src, v);
+        if (prev.url && prev.url.startsWith("blob:")) URL.revokeObjectURL(prev.url);
+        genState.set(key, { status: "done", url: URL.createObjectURL(blob), ext: "mp3", voice: v });
+      } else if (kind === "image") {
+        const lines = src.split("\n"), prompt = lines.filter((l) => !/^\s*(size|seed)\s*:/i.test(l)).join(" ").trim().slice(0, 900);
+        const tall = /portrait|tall|phone|wallpaper|9:16|story/i.test(src), wide = /landscape|wide|banner|16:9|thumbnail|youtube/i.test(src);
+        const seed = (prev.seed || Math.floor(Math.random() * 1e6)) + (prev.url ? 1 : 0);
+        const url = "https://image.pollinations.ai/prompt/" + encodeURIComponent(prompt) + "?width=" + (wide ? 1280 : tall ? 768 : 1024) + "&height=" + (wide ? 720 : tall ? 1344 : 1024) + "&nologo=true&safe=true&seed=" + seed + "&referrer=nova-ai";
+        await new Promise((ok, no) => { const im = new Image(); const t = setTimeout(() => no(new Error("The free picture server is slow right now. Tap Try again.")), 90000); im.onload = () => { clearTimeout(t); ok(); }; im.onerror = () => { clearTimeout(t); no(new Error("The free picture server is busy right now. Wait a minute and tap Try again.")); }; im.src = url; });
+        genState.set(key, { status: "done", url, ext: "jpg", seed });
+      }
     } catch (e) {
-      genState.set(key, { status: "error", err: (N.puterError ? N.puterError(e) : e).message });
+      genState.set(key, { status: "error", err: e.message || "Something went wrong. Try again.", voice: voice || prev.voice, seed: prev.seed });
     }
     hydrateGen();
   }
@@ -4266,6 +4477,10 @@ window.NOVA.config = {
     catch (e) { window.open(url, "_blank", "noopener"); }
   }
 
+  document.addEventListener("change", (e) => {
+    const sel = e.target.closest && e.target.closest(".gen-voice"); if (!sel) return;
+    const g = sel.closest(".gen"); startGen(sel.dataset.k, "voice", g.querySelector(".gen-src").value, sel.value);
+  });
   /* ================= events ================= */
   function autosize() {
     promptEl.style.height = "auto";
@@ -4355,6 +4570,16 @@ window.NOVA.config = {
       // the free account sign-in has to open straight from the tap
       const gate = mediaReady() ? Promise.resolve() : (N.ai ? N.ai.signIn() : Promise.reject());
       gate.then(() => startGen(b.dataset.k, kind, g.querySelector(".gen-src").value), () => N.toast("Sign-in was closed. Tap again."));
+      return;
+    }
+    if (act === "genredo") {
+      const g = b.closest(".gen"), sel = g.querySelector(".gen-voice");
+      startGen(b.dataset.k, g.dataset.gk, g.querySelector(".gen-src").value, sel ? sel.value : "");
+      return;
+    }
+    if (act === "genphone") {
+      const g = b.closest(".gen"), sel = g.querySelector(".gen-voice");
+      if (!N.phoneSpeak(g.querySelector(".gen-src").value, sel ? sel.value : "narrator")) N.toast("This phone can't read out loud.");
       return;
     }
     if (act === "gendl") {
