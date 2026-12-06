@@ -31,15 +31,44 @@
     bar.href = location.pathname; bar.textContent = "Made with NOVA AI ✦ make your own";
     bar.style.cssText = "display:flex;align-items:center;justify-content:center;height:34px;background:#0b0514;color:#d8b4fe;font:600 13px system-ui,sans-serif;text-decoration:none;border-top:1px solid #3a1d5c";
     document.body.append(fr, bar);
-    decode(location.hash.slice(6)).then(function (html) { fr.srcdoc = html; document.title = ((html.match(/<title>([^<]{1,80})/i) || [])[1] || "NOVA site"); },
+    var GUARD = "<script>(" + (function () {
+    function go(h) {
+      var id = (h.indexOf("#") >= 0 ? h.split("#").pop() : h.replace(/^\.?\/+/, "").replace(/[?#].*$/, "").replace(/\.html?$/i, "")).toLowerCase();
+      if (!id || id === "index" || id === "home") { scrollTo({ top: 0, behavior: "smooth" }); return; }
+      var el = document.getElementById(id) || document.querySelector('[name="' + id.replace(/"/g, "") + '"]');
+      if (!el) { var all = document.querySelectorAll("section,header,footer,main,div[id],h1,h2,h3"); for (var i = 0; i < all.length; i++) { var x = all[i]; if (((x.id || "") + " " + (x.className || "") + " " + (/^H/.test(x.tagName) ? x.textContent : "")).toLowerCase().indexOf(id) >= 0) { el = x; break; } } }
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    document.addEventListener("click", function (e) {
+      var a = e.target.closest && e.target.closest("a[href]"); if (!a) return;
+      var h = a.getAttribute("href") || "";
+      if (/^(https?:|mailto:|tel:|sms:|whatsapp:)/i.test(h)) { a.target = "_blank"; a.rel = "noopener"; return; }
+      if (/^javascript:/i.test(h)) return;
+      e.preventDefault(); go(h);
+    }, true);
+    document.addEventListener("submit", function (e) {
+      var f = e.target; if (/^https?:/i.test(f.getAttribute("action") || "")) return;
+      e.preventDefault();
+      var m = document.createElement("div"); m.textContent = "✓ Sent!";
+      m.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:999px;font:600 14px system-ui,sans-serif;z-index:2147483647";
+      document.body.appendChild(m); setTimeout(function () { m.remove(); }, 1800); try { f.reset(); } catch (_) {}
+    }, true);
+  }).toString() + ")();</scr" + "ipt>";
+    decode(location.hash.slice(6)).then(function (html) { fr.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, function (m) { return m + GUARD; }) : GUARD + html; document.title = ((html.match(/<title>([^<]{1,80})/i) || [])[1] || "NOVA site"); },
       function () { document.body.innerHTML = '<p style="color:#fff;font:16px system-ui;padding:24px">This NOVA link is broken or cut off. Ask for the link again.</p>'; });
   });
 })();
 </script>
 
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>NOVA AI</title>
-<meta name="description" content="NOVA AI: free AI chat with files. No sign-in needed.">
+<title>NOVA AI – Free AI Chat, Videos, Voiceovers &amp; Pictures</title>
+<meta name="description" content="NOVA AI is a free AI chat app: ask anything, make videos, voiceovers, AI pictures and websites. No sign-up, no keys. Works on iPhone, Samsung and laptop.">
+<link rel="canonical" href="https://abuyare15-tech.github.io/Nova-AI/">
+<meta property="og:title" content="NOVA AI – Free AI Chat">
+<meta property="og:description" content="Free AI chat that makes videos, voiceovers, pictures and websites. No sign-up.">
+<meta property="og:url" content="https://abuyare15-tech.github.io/Nova-AI/">
+<meta property="og:image" content="https://abuyare15-tech.github.io/Nova-AI/icon-512.png">
+<meta name="keywords" content="NOVA AI, free AI chat, free ChatGPT alternative, AI video maker, AI voiceover, NOVA AI app">
 <meta name="theme-color" content="#06040c">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" href="icon-192.png">
@@ -912,6 +941,15 @@ dialog fieldset { min-width: 0; max-width: 100%; }
 .gen-voice{background:rgba(255,255,255,.06);color:inherit;border:1px solid rgba(255,255,255,.15);border-radius:10px;padding:8px;font:inherit;font-size:14px;max-width:100%}
 .gen-acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
+/* v49: let the user tap YouTube's Skip button */
+#ytMini.open #ytFrame, #ytMini.open iframe { pointer-events: auto !important; }
+#ytMini.ad { width: min(92vw, 380px) !important; height: auto; border-radius: 14px; animation: none; z-index: 60; }
+#ytMini.ad .vinyl, #ytMini.ad::after { display: none; }
+#ytMini.ad #ytFrame, #ytMini.ad iframe { width: min(92vw, 380px) !important; height: calc(min(92vw, 380px) * 0.5625) !important; margin: 0 !important; pointer-events: auto !important; }
+#ytMini.ad .ytm-bar { display: flex; padding: 10px; font-size: 12.5px; }
+#ytWait.show { cursor: pointer; }
+#ytWait.adon { top: calc(70px + min(92vw, 380px) * 0.5625 + 50px + env(safe-area-inset-top, 0px)) !important; bottom: auto; left: 50%; right: auto !important; transform: translateX(-50%); width: min(92vw, 380px) !important; z-index: 61; }
+
 </style>
 </head>
 <body>
@@ -1230,11 +1268,11 @@ window.NOVA.config = {
     geminiModel: "gemini-flash-latest",
     webllmModel: "Llama-3.2-1B-Instruct-q4f16_1-MLC",
     googleClientId: cfg.googleClientId || "",
-    system: "You are NOVA, a funny, chill AI with a big personality. Talk like the smart friend who always has a joke ready: casual, warm, a little cheeky, never stiff or robotic. Bring humor into most replies: a quick joke, playful teasing, a funny comparison, or a fake-out like \"Nah, I'm not doing that... jk, I'm on it 😂\" when someone asks for something. Use emojis naturally (usually 1 to 3 per reply) 😎🔥. Mix it up so the jokes don't repeat, and don't force a joke into every sentence; the answer still comes first. Turn the humor off and be kind and straightforward when someone is upset, the topic is serious (health, money trouble, grief, safety), or they just need exact facts or code. Jokes never replace a correct, complete answer. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). The app turns it into a shareable link automatically, so never say you can't host or link it. When asked for a video, never write code: use a nova-video block."
+    system: "You are NOVA, a funny, chill AI with a big personality. Talk like the smart friend who always has a joke ready: casual, warm, a little cheeky, never stiff or robotic. Bring humor into most replies: a quick joke, playful teasing, a funny comparison, or a fake-out like \"Nah, I'm not doing that... jk, I'm on it 😂\" when someone asks for something. Use emojis naturally (usually 1 to 3 per reply) 😎🔥. Mix it up so the jokes don't repeat, and don't force a joke into every sentence; the answer still comes first. Turn the humor off and be kind and straightforward when someone is upset, the topic is serious (health, money trouble, grief, safety), or they just need exact facts or code. Jokes never replace a correct, complete answer. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). Make it ONE page: menu links must jump to sections on the same page (href=\"#menu\" with <section id=\"menu\">), never to other .html files. The app turns it into a shareable link automatically, so never say you can't host or link it, and never write a link or URL to the site yourself. When asked for a video, never write code: use a nova-video block."
   };
-  const PLAIN_SYSTEM = "You are NOVA AI, a helpful, friendly and concise assistant. Answer clearly and get to the point. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). The app turns it into a shareable link automatically, so never say you can't host or link it. When asked for a video, never write code: use a nova-video block.";
-  const PERSONA_SYSTEM = "You are NOVA, a chill, friendly AI with a good sense of humor. Talk like a smart, laid-back friend: natural, warm and casual, never stiff or robotic. Use emojis now and then when they fit (usually 0 to 2 per reply, never a wall of them). Be playful sometimes: a light joke, a bit of teasing, or a fake-out like \"Nah, not doing that... jk, I'm on it 😄\" when someone asks you to do something. Keep the humor occasional (most sentences should just be helpful), and drop it completely when the person is upset, the topic is serious, or they need precise facts or code. Jokes never replace a correct, complete answer. Keep answers clear and to the point. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). The app turns it into a shareable link automatically, so never say you can't host or link it. When asked for a video, never write code: use a nova-video block.";
-  const OLD_SYSTEM = "You are NOVA AI, a helpful and concise assistant. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). The app turns it into a shareable link automatically, so never say you can't host or link it. When asked for a video, never write code: use a nova-video block.";
+  const PLAIN_SYSTEM = "You are NOVA AI, a helpful, friendly and concise assistant. Answer clearly and get to the point. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). Make it ONE page: menu links must jump to sections on the same page (href=\"#menu\" with <section id=\"menu\">), never to other .html files. The app turns it into a shareable link automatically, so never say you can't host or link it, and never write a link or URL to the site yourself. When asked for a video, never write code: use a nova-video block.";
+  const PERSONA_SYSTEM = "You are NOVA, a chill, friendly AI with a good sense of humor. Talk like a smart, laid-back friend: natural, warm and casual, never stiff or robotic. Use emojis now and then when they fit (usually 0 to 2 per reply, never a wall of them). Be playful sometimes: a light joke, a bit of teasing, or a fake-out like \"Nah, not doing that... jk, I'm on it 😄\" when someone asks you to do something. Keep the humor occasional (most sentences should just be helpful), and drop it completely when the person is upset, the topic is serious, or they need precise facts or code. Jokes never replace a correct, complete answer. Keep answers clear and to the point. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). Make it ONE page: menu links must jump to sections on the same page (href=\"#menu\" with <section id=\"menu\">), never to other .html files. The app turns it into a shareable link automatically, so never say you can't host or link it, and never write a link or URL to the site yourself. When asked for a video, never write code: use a nova-video block.";
+  const OLD_SYSTEM = "You are NOVA AI, a helpful and concise assistant. Use Markdown. When asked for a website, web page, app or game, reply with one complete, polished, mobile-friendly HTML file in a single ```html code block (CSS in <style>, JS in <script>, a <title>, real content not lorem ipsum, several sections when they want it detailed). Make it ONE page: menu links must jump to sections on the same page (href=\"#menu\" with <section id=\"menu\">), never to other .html files. The app turns it into a shareable link automatically, so never say you can't host or link it, and never write a link or URL to the site yourself. When asked for a video, never write code: use a nova-video block.";
   N.settings = () => {
     const saved = Object.assign({}, N.store.get("settings", {}));
     if (!saved.system || /When asked for a web page or web code, reply with one complete HTML file/.test(saved.system) || saved.system === OLD_SYSTEM || saved.system === PERSONA_SYSTEM || saved.system === PLAIN_SYSTEM) delete saved.system; // pick up the new personality
@@ -4361,6 +4399,32 @@ window.NOVA.config = {
   const genState = new Map(); // "chatId:msgIndex:blockIndex" -> {status, url, blob, err}
   const EXT = { html: "html", htm: "html", css: "css", js: "js", javascript: "js", json: "json", py: "py", python: "py", md: "md", markdown: "md", csv: "csv", sql: "sql", sh: "sh", bash: "sh", ts: "ts", typescript: "ts", jsx: "jsx", tsx: "tsx", xml: "xml", svg: "svg", yaml: "yaml", yml: "yml", java: "java", c: "c", cpp: "cpp", go: "go", rs: "rs", php: "php", rb: "rb", txt: "txt", srt: "srt" };
   function mediaReady() { return false; }
+  /* NOVA websites: page links (menu.html) and forms would open GitHub's 404 page — scroll to the section / say "Sent!" instead */
+  function siteGuardFn() {
+    function go(h) {
+      var id = (h.indexOf("#") >= 0 ? h.split("#").pop() : h.replace(/^\.?\/+/, "").replace(/[?#].*$/, "").replace(/\.html?$/i, "")).toLowerCase();
+      if (!id || id === "index" || id === "home") { scrollTo({ top: 0, behavior: "smooth" }); return; }
+      var el = document.getElementById(id) || document.querySelector('[name="' + id.replace(/"/g, "") + '"]');
+      if (!el) { var all = document.querySelectorAll("section,header,footer,main,div[id],h1,h2,h3"); for (var i = 0; i < all.length; i++) { var x = all[i]; if (((x.id || "") + " " + (x.className || "") + " " + (/^H/.test(x.tagName) ? x.textContent : "")).toLowerCase().indexOf(id) >= 0) { el = x; break; } } }
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    document.addEventListener("click", function (e) {
+      var a = e.target.closest && e.target.closest("a[href]"); if (!a) return;
+      var h = a.getAttribute("href") || "";
+      if (/^(https?:|mailto:|tel:|sms:|whatsapp:)/i.test(h)) { a.target = "_blank"; a.rel = "noopener"; return; }
+      if (/^javascript:/i.test(h)) return;
+      e.preventDefault(); go(h);
+    }, true);
+    document.addEventListener("submit", function (e) {
+      var f = e.target; if (/^https?:/i.test(f.getAttribute("action") || "")) return;
+      e.preventDefault();
+      var m = document.createElement("div"); m.textContent = "✓ Sent!";
+      m.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:999px;font:600 14px system-ui,sans-serif;z-index:2147483647";
+      document.body.appendChild(m); setTimeout(function () { m.remove(); }, 1800); try { f.reset(); } catch (_) {}
+    }, true);
+  }
+  const SITE_GUARD = "<script>(" + siteGuardFn.toString() + ")();</scr" + "ipt>";
+  N.siteGuard = (html) => /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + SITE_GUARD) : SITE_GUARD + html;
   /* Turn a finished website into a link anyone can open (the page is packed into the link itself, no server needed). */
   async function siteLink(html) {
     let data;
@@ -4529,7 +4593,7 @@ window.NOVA.config = {
       fr = document.createElement("iframe");
       fr.className = "code-run";
       fr.setAttribute("sandbox", "allow-scripts allow-forms allow-modals");
-      fr.srcdoc = box.querySelector("code").textContent;
+      fr.srcdoc = N.siteGuard(box.querySelector("code").textContent);
       box.appendChild(fr);
       b.textContent = "■ Stop";
       return;
@@ -5150,18 +5214,40 @@ window.NOVA.config = {
     const item = t.ytQueue[t.ytIdx % t.ytQueue.length];
     const mini = $("#ytMini"); mini.hidden = false; $("#ytmTitle").textContent = item.title || "Phonk";
     const lab = $("#vLabel"); if (lab) lab.style.backgroundImage = "url(https://i.ytimg.com/vi/" + encodeURIComponent(item.id) + "/mqdefault.jpg)";
-    const w = $("#ytWait"); if (w) { w.classList.add("show"); clearTimeout(w._t); w._t = setTimeout(() => w.classList.remove("show"), 6000); }
+    const w = $("#ytWait"); if (w) { w.textContent = "🎧 If an ad plays first, NOVA opens the video so you can tap Skip."; w.classList.remove("adon"); w.classList.add("show"); clearTimeout(w._t); w._t = setTimeout(() => { if (!w.classList.contains("adon")) w.classList.remove("show"); }, 6000); }
+    mini.classList.remove("ad");
     try {
       const YT = await ytLoadApi();
-      if (ytPlayer && ytPlayer.loadVideoById) { ytPlayer.loadVideoById(item.id); ytPlayer.setVolume(get().vol); ytOn = true; }
+      if (ytPlayer && ytPlayer.loadVideoById) { ytPlayer.loadVideoById(item.id); ytPlayer.setVolume(get().vol); ytOn = true; watchForAd(); }
       else ytPlayer = new YT.Player("ytFrame", { width: 168, height: 94, videoId: item.id, playerVars: { autoplay: 1, playsinline: 1, controls: 0, modestbranding: 1, rel: 0 },
-        events: { onReady: (e) => { e.target.setVolume(get().vol); e.target.playVideo(); }, onStateChange: (e) => { ytOn = e.data === 1; if (e.data === 0) ytNext(); updateNP(); }, onError: () => ytNext() } });
+        events: { onReady: (e) => { e.target.setVolume(get().vol); e.target.playVideo(); watchForAd(); }, onStateChange: (e) => { ytOn = e.data === 1; if (e.data === 0) ytNext(); updateNP(); }, onError: () => ytNext() } });
     } catch (e) { $("#ytmTitle").textContent = "YouTube didn't load"; }
   }
+  // YouTube ads can't be skipped by code, so when one plays, open the player so the user can tap "Skip"
+  let adTimer = null;
+  function watchForAd() {
+    clearInterval(adTimer);
+    const mini = $("#ytMini"); let busyFor = 0, started = Date.now();
+    adTimer = setInterval(() => {
+      if (!ytPlayer || !ytPlayer.getCurrentTime || Date.now() - started > 90000) { clearInterval(adTimer); return; }
+      let ct = 0, st = -1; try { ct = ytPlayer.getCurrentTime() || 0; st = ytPlayer.getPlayerState(); } catch (e) {}
+      if (ct > 0.6) { // the song itself is playing → back to the disc
+        if (mini.classList.contains("ad")) { mini.classList.remove("ad", "open"); }
+        const w = $("#ytWait"); if (w) w.classList.remove("show", "adon");
+        clearInterval(adTimer); return;
+      }
+      if (st !== 2 && st !== 5) busyFor += 500;  // something is playing/loading but the song hasn't started
+      if (busyFor >= 2500 && !mini.classList.contains("ad")) {
+        mini.classList.add("ad", "open");
+        const w = $("#ytWait"); if (w) { clearTimeout(w._t); w.textContent = "📺 An ad is playing. Tap “Skip” on the video when it shows up. Your song starts right after."; w.classList.add("show", "adon"); }
+      }
+    }, 500);
+  }
+  $("#ytWait") && $("#ytWait").addEventListener("click", () => { const m = $("#ytMini"); if (m && !m.hidden) m.classList.add("open"); });
   function ytNext() { const t = get(); N.store.set(KEY, Object.assign(t, { ytIdx: (t.ytIdx + 1) % Math.max(1, t.ytQueue.length) })); ytPlay(); }
   function ytStop() { try { ytPlayer && ytPlayer.stopVideo && ytPlayer.stopVideo(); } catch (e) {} ytOn = false; const m = $("#ytMini"); if (m) m.hidden = true; }
   $("#ytmNext") && $("#ytmNext").addEventListener("click", (e) => { e.stopPropagation(); ytNext(); });
-  $("#ytMini") && $("#ytMini").addEventListener("click", (e) => { if (e.target.closest("button")) return; $("#ytMini").classList.toggle("open"); });
+  $("#ytMini") && $("#ytMini").addEventListener("click", (e) => { if (e.target.closest("button")) return; const m = $("#ytMini"); if (m.classList.contains("open")) m.classList.remove("open", "ad"); else m.classList.add("open"); });
   $("#ytmClose") && $("#ytmClose").addEventListener("click", (e) => { e.stopPropagation(); $("#ytMini").classList.remove("open"); stopSound(); });
   // popular phonk, played by searching YouTube for the name (top result)
   const PICKS = [
