@@ -2003,9 +2003,10 @@ window.NOVA.config = {
   "use strict";
   if (window.NOVA_SITE) return;
   const N = window.NOVA;
-  function pickMime(withAudio) {
-    const list = (withAudio ? ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus"] : [])
+  function pickMime(withAudio, noMp4) {
+    let list = (withAudio ? ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus"] : [])
       .concat(["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"]);
+    if (noMp4) { const w = list.filter((m) => /webm/.test(m)); if (w.some((m) => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m))) list = w; }
     for (const m of list) if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m;
     return "";
   }
@@ -2663,14 +2664,39 @@ window.NOVA.config = {
   const LIGHT = { yellow: 1, white: 1, cream: 1, soft: 1, sky: 1, paper: 1, pastel: 1 };
   const CONF_COLS = ["#f472b6", "#facc15", "#60a5fa", "#34d399", "#a78bfa", "#fb923c"];
 
-  N.makeVideo = function (script) {
+  // does the finished video actually show something? (some phones record black frames in one format)
+  function looksBlack(url) {
+    return new Promise((ok) => {
+      const v = document.createElement("video"); let done = false; const fin = (b) => { if (done) return; done = true; try { v.removeAttribute("src"); v.load(); } catch (e) {} ok(b); };
+      v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = url;
+      const grab = () => { try { const c = document.createElement("canvas"); c.width = 36; c.height = 64; const x = c.getContext("2d"); x.drawImage(v, 0, 0, 36, 64); const d = x.getImageData(0, 0, 36, 64).data; let mx = 0; for (let i = 0; i < d.length; i += 4) mx = Math.max(mx, d[i], d[i + 1], d[i + 2]); fin(mx < 30); } catch (e) { fin(false); } };
+      v.onerror = () => fin(true);
+      v.onloadeddata = () => { const d = isFinite(v.duration) && v.duration > 0 ? v.duration : 4; v.onseeked = () => setTimeout(grab, 60); try { v.currentTime = Math.min(2.2, d * 0.45); } catch (e) { grab(); } setTimeout(grab, 2500); };
+      setTimeout(() => fin(false), 8000);
+    });
+  }
+  N.makeVideo = async function (script) {
+    let noMp4 = false; try { noMp4 = localStorage.getItem("nova.vidfmt") === "webm"; } catch (e) {}
+    let r = await makeVideoOnce(script, noMp4);
+    if (!noMp4 && /mp4/.test(r.ext) && await looksBlack(r.url)) { // black video → remember and re-record as WebM
+      try { localStorage.setItem("nova.vidfmt", "webm"); } catch (e) {}
+      if (N.videoStatus) N.videoStatus("Fixing the video format for this phone…");
+      const r2 = await makeVideoOnce(script, true);
+      if (r2.ext === "webm") { URL.revokeObjectURL(r.url); r = r2; }
+    }
+    return r;
+  };
+  function makeVideoOnce(script, noMp4) {
     return new Promise((resolve, reject) => {
       let ac = N.audioCtx;
       try { if (!ac) ac = N.audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === "suspended") ac.resume(); } catch (e) { ac = null; }
       const withAudio = !!(ac && ac.state === "running" && ac.createMediaStreamDestination);
-      const mime = pickMime(withAudio);
+      const mime = pickMime(withAudio, noMp4);
       const cv = document.createElement("canvas");
       if (!mime || !cv.captureStream) { reject(new Error("This browser can't record video. Try Chrome or Safari.")); return; }
+      // Android Chrome records black frames from a canvas that isn't on the page, so put it on the page (tiny + invisible)
+      cv.style.cssText = "position:fixed;left:0;top:0;width:4px;height:7px;opacity:0.01;pointer-events:none;z-index:-1";
+      try { document.body.appendChild(cv); } catch (e) {}
       const W = 720, H = 1280;
       cv.width = W; cv.height = H;
       const ctx = cv.getContext("2d");
@@ -2714,6 +2740,7 @@ window.NOVA.config = {
       const chunks = [];
       rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
       rec.onstop = () => {
+        try { cv.remove(); } catch (e) {}
         const type = mime.split(";")[0];
         const blob = new Blob(chunks, { type });
         resolve({ url: URL.createObjectURL(blob), ext: type === "video/mp4" ? "mp4" : "webm", size: blob.size, style, narrated: !!(narr && narr.some(Boolean)), note: narrNote });
