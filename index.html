@@ -2530,6 +2530,15 @@ window.NOVA.config = {
     ctx.restore();
     return lines.length;
   }
+  // cheap blur: shrink then stretch back (much faster than ctx.filter on phones)
+  const _sb = document.createElement("canvas"), _sbx = _sb.getContext("2d");
+  function softDraw(ctx, src, amount, x, y, w, h) {
+    const f = Math.max(2, Math.min(16, Math.round(amount / 1.5))), sw = Math.max(1, Math.round(src.width / f)), sh = Math.max(1, Math.round(src.height / f));
+    if (_sb.width !== sw || _sb.height !== sh) { _sb.width = sw; _sb.height = sh; }
+    _sbx.clearRect(0, 0, sw, sh); _sbx.imageSmoothingEnabled = true; _sbx.drawImage(src, 0, 0, sw, sh);
+    ctx.save(); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "low"; ctx.drawImage(_sb, x == null ? 0 : x, y == null ? 0 : y, w || src.width, h || src.height); ctx.restore();
+  }
+  N.softDraw = softDraw;
   // AMV slam: the whole line punches in from big + blurry to sharp (ease-out quint)
   function promoSlam(ctx, text, cx, cy, size, local, start, color, weight, maxW) {
     const p = Math.max(0, Math.min(1, (local - start) / 0.32)); if (p <= 0) return 1;
@@ -2537,13 +2546,19 @@ window.NOVA.config = {
     ctx.save(); ctx.font = (weight || "800") + " " + size + "px Inter, system-ui, -apple-system, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     const words = String(text).split(/\s+/), lines = [""];
     words.forEach((w) => { const tt = lines[lines.length - 1] ? lines[lines.length - 1] + " " + w : w; if (ctx.measureText(tt).width > maxW && lines[lines.length - 1]) lines.push(w); else lines[lines.length - 1] = tt; });
-    ctx.translate(cx, cy); ctx.scale(sc, sc); ctx.globalAlpha = e; if (e < 0.97) ctx.filter = "blur(" + ((1 - e) * 16).toFixed(1) + "px)";
-    ctx.fillStyle = color; ctx.shadowColor = "rgba(168,85,247,.55)"; ctx.shadowBlur = 30;
-    lines.forEach((l, r) => ctx.fillText(l, 0, (r - (lines.length - 1) / 2) * size * 1.15));
+    ctx.translate(cx, cy); ctx.scale(sc, sc); ctx.fillStyle = color;
+    const draw = (ox, oy, a) => { ctx.globalAlpha = a; lines.forEach((l, r) => ctx.fillText(l, ox, oy + (r - (lines.length - 1) / 2) * size * 1.15)); };
+    if (e < 0.97) { const d = (1 - e) * 18; draw(-d, 0, e * 0.35); draw(d, 0, e * 0.35); draw(0, -d * 0.5, e * 0.3); }
+    draw(0, 0, e);
     ctx.restore(); return lines.length;
   }
-  function promoRims(ctx, W, H, t) { // two huge dark planets with glowing white/lilac rims (top + bottom)
-    const R = H * 0.62, d = Math.sin(t * 0.35) * 18;
+  let _rims = null;
+  function promoRims(ctx, W, H, t) { // two huge dark planets with glowing rims, drawn once then reused (fast)
+    if (!_rims || _rims.width !== W + 60 || _rims.height !== H) { _rims = document.createElement("canvas"); _rims.width = W + 60; _rims.height = H; promoRimsDraw(_rims.getContext("2d"), W + 60, H); }
+    ctx.drawImage(_rims, -30 + Math.sin(t * 0.35) * 18, 0);
+  }
+  function promoRimsDraw(ctx, W, H) {
+    const R = H * 0.62, d = 0;
     [[W / 2 + d, -R * 0.72], [W / 2 - d, H + R * 0.72]].forEach(([x, y]) => {
       const g = ctx.createRadialGradient(x, y, R * 0.6, x, y, R); g.addColorStop(0, "#0b0a0e"); g.addColorStop(0.93, "#141219"); g.addColorStop(1, "#24212c");
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill();
@@ -2599,7 +2614,7 @@ window.NOVA.config = {
     if (sc.kind === "intro") {
       promoRims(ctx, W, H, t);
       const p = 1 - Math.pow(1 - Math.min(1, local / 0.25), 5);   // logo SLAMS in on the first beat
-      ctx.save(); if (p < 0.97) ctx.filter = "blur(" + ((1 - p) * 14).toFixed(1) + "px)"; drawMark(ctx, W / 2, H * 0.4, 220 * (1.6 - 0.6 * p), p, brand); ctx.restore();
+      drawMark(ctx, W / 2, H * 0.4, 220 * (1.6 - 0.6 * p), p, brand);
       if (local > 0.2) { const rr = 140 + (local - 0.2) * 520, a = Math.max(0, 1 - (local - 0.2) / 0.8); ctx.save(); ctx.strokeStyle = "rgba(216,180,254," + a * 0.9 + ")"; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(W / 2, H * 0.4, rr, 0, 7); ctx.stroke(); ctx.restore(); }
       promoSlam(ctx, sc.t, W / 2, H * 0.6, 80, local, 0.45, "#f5f2fc", "800", W * 0.86);
       if (sc.sub) promoSlam(ctx, sc.sub, W / 2, H * 0.68, 34, local, 0.85, "#c9bfe0", "500", W * 0.84);
@@ -2607,7 +2622,7 @@ window.NOVA.config = {
       promoRims(ctx, W, H, t);
       const p = 1 - Math.pow(1 - Math.min(1, local / 0.3), 5);
       ctx.save(); const zz = 1 + 0.06 * (1 - Math.pow(1 - Math.min(1, local / (sc.per || 3)), 3)); ctx.translate(W / 2, H / 2); ctx.scale(zz, zz); ctx.translate(-W / 2, -H / 2);
-      if (p < 0.97) ctx.filter = "blur(" + ((1 - p) * 14).toFixed(1) + "px)"; drawMark(ctx, W / 2, H * 0.38, 190 * (1.5 - 0.5 * p), p, brand); ctx.filter = "none";
+      drawMark(ctx, W / 2, H * 0.38, 190 * (1.5 - 0.5 * p), p, brand);
       promoSlam(ctx, sc.t, W / 2, H * 0.55, 76, local, 0.25, "#f5f2fc", "800", W * 0.86);
       if (sc.sub) promoSlam(ctx, sc.sub, W / 2, H * 0.62, 30, local, 0.7, "#c9bfe0", "500", W * 0.9);
       ctx.restore();
@@ -2851,8 +2866,8 @@ window.NOVA.config = {
       // AMV-style transitions: speed-ramped (fast in the middle) with motion blur
       const eIn = (x) => x * x * x, eOut = (x) => 1 - Math.pow(1 - x, 3);
       function drawT(src, z, rot, dx, dy, alpha) { ctx.save(); ctx.globalAlpha = alpha; ctx.translate(W / 2 + dx, H / 2 + dy); if (rot) ctx.rotate(rot); ctx.scale(z, z); ctx.drawImage(src, -W / 2, -H / 2); ctx.restore(); }
-      function blurred(src) { ctx.save(); ctx.filter = "blur(18px)"; ctx.drawImage(src, -40, -40, W + 80, H + 80); ctx.restore(); }
-      function mblur(p, spread, fn) { const N = 6; for (let k = 0; k < N; k++) fn(Math.max(0, Math.min(1, p - spread * k / N)), 1 / (k + 1)); }
+      function blurred(src) { softDraw(ctx, src, 18, -40, -40, W + 80, H + 80); }
+      function mblur(p, spread, fn) { const N = 3; for (let k = 0; k < N; k++) fn(Math.max(0, Math.min(1, p - spread * k / N)), 1 / (k + 1)); }
       function transition(kind, p) {
         ctx.save(); ctx.fillStyle = "#06040c"; ctx.fillRect(0, 0, W, H); ctx.restore();
         if (kind === "zoomin") mblur(p, 0.12, (q, al) => { if (q < 0.5) drawT(bufA, 1 + 2.2 * eIn(q * 2), 0, 0, 0, al); else { if (al === 1) blurred(bufB); drawT(bufB, 0.45 + 0.55 * eOut((q - 0.5) * 2), 0, 0, 0, al); } });
@@ -2861,11 +2876,11 @@ window.NOVA.config = {
         else if (kind === "whip") mblur(p, 0.14, (q, al) => { const e = q < 0.5 ? eIn(q * 2) * 0.5 : 0.5 + eOut((q - 0.5) * 2) * 0.5; ctx.save(); ctx.globalAlpha = al; ctx.drawImage(bufA, -W * e, 0); ctx.drawImage(bufB, W * (1 - e), 0); ctx.restore(); });
         else if (kind === "push") mblur(p, 0.14, (q, al) => { const e = q < 0.5 ? eIn(q * 2) * 0.5 : 0.5 + eOut((q - 0.5) * 2) * 0.5; ctx.save(); ctx.globalAlpha = al; ctx.drawImage(bufA, 0, -H * e); ctx.drawImage(bufB, 0, H * (1 - e)); ctx.restore(); });
         else if (kind === "shake") { const k = Math.sin(Math.PI * p), src = p < 0.5 ? bufA : bufB; mblur(p, 0.08, (q, al) => drawT(src, 1.06 + 0.08 * k, (Math.random() - 0.5) * 0.06 * k, (Math.random() - 0.5) * 60 * k, (Math.random() - 0.5) * 60 * k, al)); }
-        else if (kind === "flash") { const k = Math.sin(Math.PI * p); drawT(p < 0.5 ? bufA : bufB, 1 + 0.12 * k, 0, 0, 0, 1); ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.6 * k; ctx.filter = "blur(24px)"; ctx.drawImage(p < 0.5 ? bufA : bufB, 0, 0); ctx.restore(); ctx.fillStyle = "rgba(255,255,255," + 0.85 * k * k + ")"; ctx.fillRect(0, 0, W, H); }
+        else if (kind === "flash") { const k = Math.sin(Math.PI * p), src = p < 0.5 ? bufA : bufB; drawT(src, 1 + 0.12 * k, 0, 0, 0, 1); ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.5 * k; softDraw(ctx, src, 24); ctx.restore(); ctx.fillStyle = "rgba(255,255,255," + 0.85 * k * k + ")"; ctx.fillRect(0, 0, W, H); }
         else if (kind === "glitch") { const src = p < 0.5 ? bufA : bufB, k = Math.sin(Math.PI * p); ctx.drawImage(src, 0, 0); ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.45 * k; ctx.drawImage(src, 16 * k, 0); ctx.drawImage(src, -16 * k, 0); ctx.restore(); for (let j = 0; j < 8; j++) { const y = (j * 211 + p * 997) % H, hh = 18 + j * 9; ctx.drawImage(src, 0, y, W, hh, Math.sin(j + p * 9) * 60 * k, y, W, hh); } }
         else if (kind === "iris") { ctx.drawImage(bufA, 0, 0); ctx.save(); ctx.beginPath(); ctx.arc(W / 2, H / 2, eOut(p) * Math.hypot(W, H) / 2 + 1, 0, 7); ctx.clip(); drawT(bufB, 1.15 - 0.15 * eOut(p), 0, 0, 0, 1); ctx.restore(); }
         else if (kind === "pop") { ctx.drawImage(bufA, 0, 0); const e = p < 1 ? 1 - Math.pow(1 - p, 3) * Math.cos(p * 6) : 1, r = Math.max(1, e * Math.hypot(W, H) / 2); ctx.save(); ctx.beginPath(); ctx.roundRect ? ctx.roundRect(W / 2 - r, H / 2 - r * 1.3, r * 2, r * 2.6, 60) : ctx.rect(W / 2 - r, H / 2 - r * 1.3, r * 2, r * 2.6); ctx.clip(); ctx.drawImage(bufB, 0, 0); ctx.restore(); }
-        else if (kind === "blur") { const b = Math.sin(Math.PI * p) * 16; ctx.save(); ctx.filter = b > 0.5 ? "blur(" + b.toFixed(1) + "px)" : "none"; ctx.drawImage(bufA, 0, 0); ctx.globalAlpha = p * p * (3 - 2 * p); ctx.drawImage(bufB, 0, 0); ctx.restore(); }
+        else if (kind === "blur") { const b = Math.sin(Math.PI * p) * 16; if (b > 1) softDraw(ctx, bufA, b); else ctx.drawImage(bufA, 0, 0); ctx.save(); ctx.globalAlpha = p * p * (3 - 2 * p); if (b > 1) softDraw(ctx, bufB, b); else ctx.drawImage(bufB, 0, 0); ctx.restore(); }
         else ctx.drawImage(bufB, 0, 0);
       }
       function frame() {
