@@ -2445,7 +2445,7 @@ window.NOVA.config = {
   /* ---------- genres: each style sets camera, captions, look, extras and music ---------- */
   const STYLES = {
     whatif:     { cam: "hype",  cap: "karaoke", slam: true, music: "epic", bpm: 120, bgs: [], cracks: true, flash: true },
-    promo:      { cam: "ramp",  cap: "promo",   music: "phonk", bpm: 140, bgs: ["novadark"], force: true, cutSound: "boom", trans: ["zoomin", "whip", "flash", "spin", "push", "zoomout", "glitch", "blur"] },
+    promo:      { cam: "ramp",  cap: "promo",   music: "phonk", bpm: 115, bgs: ["novadark"], force: true, cutSound: "boom", trans: ["zoomin", "whip", "flash", "spin", "push", "zoomout", "glitch", "blur"] },
     ad:         { cam: "calm",  cap: "clean",   music: "calm", bpm: 90, bgs: ["warm", "cream", "soft", "black", "cream"], force: true },
     playful:    { cam: "story", cap: "pop",     music: "happy", bpm: 116, bgs: ["orange", "teal", "yellow", "white"], force: true, cutSound: "whoosh" },
     facts:      { cam: "hype",  cap: "impact",  slam: true, music: "epic", bpm: 120, bgs: ["purple"], badge: "count", accent: "#facc15" },
@@ -2686,7 +2686,7 @@ window.NOVA.config = {
       scenes.forEach((x, k) => { x.per = x.sec || (x.fx === "explode" ? 3.6 : S.sec || 3); if (narr && narr[k]) x.per = Math.min(12, Math.max(x.per, narr[k].duration + 0.55));
         if (S.music === "phonk" && !x.merged) { // every cut lands on the beat
           const words = String(x.t || "").split(/\s+/).length + (x.sub ? x.sub.split(/\s+/).length : 0);
-          let beats = x.kind === "intro" ? 6 : x.kind === "end" ? 8 : x.kind === "card" ? (words <= 3 ? 2 : words <= 7 ? 4 : 6) : x.kind === "vs" ? 6 : x.kind === "steps" ? 2 * Math.ceil((3 + (x.items || []).length) / 2) : Math.round(x.per * 0.85 / BEAT / 2) * 2;
+          let beats = x.kind === "intro" ? 6 : x.kind === "end" ? 8 : x.kind === "card" ? (words <= 3 ? 4 : words <= 7 ? 6 : 8) : x.kind === "vs" ? 8 : x.kind === "steps" ? 2 * Math.ceil((4 + (x.items || []).length) / 2) : Math.round(x.per / BEAT / 2) * 2;
           if (narr && narr[k]) beats = Math.max(beats, Math.ceil(x.per / BEAT / 2) * 2);
           x.per = Math.max(2, beats) * BEAT; }
         x.start = acc; acc += x.per; });
