@@ -2677,6 +2677,69 @@ window.NOVA.config = {
   const LIGHT = { yellow: 1, white: 1, cream: 1, soft: 1, sky: 1, paper: 1, pastel: 1 };
   const CONF_COLS = ["#f472b6", "#facc15", "#60a5fa", "#34d399", "#a78bfa", "#fb923c"];
 
+  /* ---------- tiny MP4 builder (H.264 + AAC/Opus) for frame-by-frame videos ---------- */
+  const te = new TextEncoder();
+  function u32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+  function u16(n) { return [(n >>> 8) & 255, n & 255]; }
+  function cat(parts) { let n = 0; parts.forEach((p) => { n += p.length; }); const o = new Uint8Array(n); let k = 0; parts.forEach((p) => { o.set(p, k); k += p.length; }); return o; }
+  function box(type, ...parts) { const body = cat(parts.map((p) => (p instanceof Uint8Array ? p : new Uint8Array(p)))); return cat([new Uint8Array(u32(body.length + 8)), te.encode(type), body]); }
+  function fbox(type, ver, flags, ...parts) { return box(type, new Uint8Array([ver, (flags >> 16) & 255, (flags >> 8) & 255, flags & 255]), ...parts); }
+  const MATRIX = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0].map((x, i) => x);
+  function matrix() { return new Uint8Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0]); }
+  function desc(tag, body) { return cat([new Uint8Array([tag, body.length]), body]); }
+  function buildMp4(V, A) { // V: {w,h,avcC,samples:[{data,key}],fps}  A: {codec,asc,rate,ch,samples:[{data,dur}]}
+    const vTS = 30000, vDelta = Math.round(vTS / V.fps), vDur = V.samples.length * vDelta, durMs = Math.round(vDur / vTS * 1000);
+    const order = []; let vt = 0, at = 0, vi = 0, ai = 0; // interleave by time
+    while (vi < V.samples.length || (A && ai < A.samples.length)) {
+      const vNext = vi < V.samples.length ? vt / vTS : Infinity, aNext = A && ai < A.samples.length ? at / A.rate : Infinity;
+      if (vNext <= aNext) { order.push(["v", vi]); vt += vDelta; vi++; } else { order.push(["a", ai]); at += A.samples[ai].dur; ai++; }
+    }
+    function moov(base) {
+      const vOff = [], aOff = []; let off = base;
+      order.forEach(([k, i]) => { if (k === "v") { vOff[i] = off; off += V.samples[i].data.length; } else { aOff[i] = off; off += A.samples[i].data.length; } });
+      const stco = (offs) => fbox("stco", 0, 0, u32(offs.length), ...offs.map((o) => u32(o)));
+      const stsz = (ss) => fbox("stsz", 0, 0, u32(0), u32(ss.length), ...ss.map((x) => u32(x.data.length)));
+      const stsc = fbox("stsc", 0, 0, u32(1), u32(1), u32(1), u32(1));
+      const dinf = box("dinf", fbox("dref", 0, 0, u32(1), fbox("url ", 0, 1)));
+      const tkhd = (id, vol, w, h) => fbox("tkhd", 0, 3, u32(0), u32(0), u32(id), u32(0), u32(durMs), new Uint8Array(8), u16(0), u16(0), u16(vol), u16(0), matrix(), u32(w << 16), u32(h << 16));
+      const mdhd = (ts, d) => fbox("mdhd", 0, 0, u32(0), u32(0), u32(ts), u32(d), u16(0x55c4), u16(0));
+      const hdlr = (t, name) => fbox("hdlr", 0, 0, u32(0), te.encode(t), new Uint8Array(12), te.encode(name + "\0"));
+      const avc1 = box("avc1", new Uint8Array(6), u16(1), new Uint8Array(16), u16(V.w), u16(V.h), u32(0x00480000), u32(0x00480000), u32(0), u16(1), new Uint8Array(32), u16(0x18), u16(0xffff), box("avcC", V.avcC));
+      const keys = []; V.samples.forEach((x, i) => { if (x.key) keys.push(i + 1); });
+      const vstbl = box("stbl", fbox("stsd", 0, 0, u32(1), avc1), fbox("stts", 0, 0, u32(1), u32(V.samples.length), u32(vDelta)), fbox("stss", 0, 0, u32(keys.length), ...keys.map((k) => u32(k))), stsc, stsz(V.samples), stco(vOff));
+      const vtrak = box("trak", tkhd(1, 0, V.w, V.h), box("mdia", mdhd(vTS, vDur), hdlr("vide", "NOVA video"), box("minf", fbox("vmhd", 0, 1, new Uint8Array(8)), dinf, vstbl)));
+      let atrak = new Uint8Array(0);
+      if (A && A.samples.length) {
+        const runs = []; A.samples.forEach((x) => { const r = runs[runs.length - 1]; if (r && r[1] === x.dur) r[0]++; else runs.push([1, x.dur]); });
+        const aDur = A.samples.reduce((a, x) => a + x.dur, 0);
+        const entryHead = [new Uint8Array(6), u16(1), new Uint8Array(8), u16(A.ch), u16(16), u16(0), u16(0), u32(A.rate << 16)];
+        let entry;
+        if (A.codec === "aac") {
+          const dec = desc(4, cat([new Uint8Array([0x40, 0x15, 0, 0, 0]), new Uint8Array(u32(128000)), new Uint8Array(u32(128000)), desc(5, A.asc)]));
+          entry = box("mp4a", ...entryHead, fbox("esds", 0, 0, desc(3, cat([new Uint8Array([0, 2, 0]), dec, desc(6, new Uint8Array([2]))]))));
+        } else entry = box("Opus", ...entryHead, box("dOps", new Uint8Array([0, A.ch]), u16(312), u32(A.rate), u16(0), new Uint8Array([0])));
+        const astbl = box("stbl", fbox("stsd", 0, 0, u32(1), entry), fbox("stts", 0, 0, u32(runs.length), ...runs.flatMap((r) => [u32(r[0]), u32(r[1])])), stsc, stsz(A.samples), stco(aOff));
+        atrak = box("trak", tkhd(2, 0x0100, 0, 0), box("mdia", mdhd(A.rate, aDur), hdlr("soun", "NOVA audio"), box("minf", fbox("smhd", 0, 0, u32(0)), dinf, astbl)));
+      }
+      const mvhd = fbox("mvhd", 0, 0, u32(0), u32(0), u32(1000), u32(durMs), u32(0x00010000), u16(0x0100), new Uint8Array(10), matrix(), new Uint8Array(24), u32(3));
+      return box("moov", mvhd, vtrak, atrak);
+    }
+    const ftyp = box("ftyp", te.encode("isom"), u32(512), te.encode("isomiso2avc1mp41"));
+    let mdatLen = 8; order.forEach(([k, i]) => { mdatLen += (k === "v" ? V.samples[i] : A.samples[i]).data.length; });
+    const probe = moov(0), base = ftyp.length + probe.length + 8, mv = moov(base);
+    const parts = [ftyp, mv, new Uint8Array(u32(mdatLen)), te.encode("mdat")];
+    order.forEach(([k, i]) => parts.push((k === "v" ? V.samples[i] : A.samples[i]).data));
+    return new Blob(parts, { type: "video/mp4" });
+  }
+  async function offlineSupport() {
+    if (!window.VideoEncoder || !window.VideoFrame || !window.OfflineAudioContext) return null;
+    let vcodec = null;
+    for (const c of ["avc1.4D4028", "avc1.42E028", "avc1.640028", "avc1.42001F"]) { try { const r = await VideoEncoder.isConfigSupported({ codec: c, width: 720, height: 1280, bitrate: 5e6, framerate: 30, avc: { format: "avc" } }); if (r && r.supported) { vcodec = c; break; } } catch (e) {} }
+    if (!vcodec) return null;
+    let acodec = null;
+    if (window.AudioEncoder) for (const [c, name] of [["mp4a.40.2", "aac"], ["opus", "opus"]]) { try { const r = await AudioEncoder.isConfigSupported({ codec: c, sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }); if (r && r.supported) { acodec = [c, name]; break; } } catch (e) {} }
+    return { vcodec, acodec };
+  }
   // does the finished video actually show something? (some phones record black frames in one format)
   function looksBlack(url) {
     return new Promise((ok) => {
@@ -2691,7 +2754,7 @@ window.NOVA.config = {
   N.makeVideo = async function (script) {
     let noMp4 = false; try { noMp4 = localStorage.getItem("nova.vidfmt") === "webm"; } catch (e) {}
     let r = await makeVideoOnce(script, noMp4);
-    if (!noMp4 && /mp4/.test(r.ext) && await looksBlack(r.url)) { // black video → remember and re-record as WebM
+    if (!noMp4 && !r.smooth && /mp4/.test(r.ext) && await looksBlack(r.url)) { // black video → remember and re-record as WebM
       try { localStorage.setItem("nova.vidfmt", "webm"); } catch (e) {}
       if (N.videoStatus) N.videoStatus("Fixing the video format for this phone…");
       const r2 = await makeVideoOnce(script, true);
@@ -2766,7 +2829,7 @@ window.NOVA.config = {
         ls.forEach((ln, r) => { const wsz = ln.map((k) => ctx.measureText(words[k]).width), tw = wsz.reduce((a, b) => a + b, 0) + sp * (ln.length - 1); let x = -tw / 2; const y = (r - (ls.length - 1) / 2) * lh; ln.forEach((k, j) => { fn(words[k], k, x, y, wsz[j]); x += wsz[j] + sp; }); });
         return ls.length;
       }
-      const t0 = performance.now();
+      let t0 = performance.now();
       let lastI = -1;
       function drawPromo(ctx, sc, i, local, t) {
         drawPromoScene(ctx, sc, scenes, W, H, local, t, () => drawBg(ctx, W, H, sc, t, i));
@@ -2923,8 +2986,7 @@ window.NOVA.config = {
         else if (kind === "blur") { const b = Math.sin(Math.PI * p) * 16; if (b > 1) softDraw(ctx, bufA, b); else ctx.drawImage(bufA, 0, 0); ctx.save(); ctx.globalAlpha = p * p * (3 - 2 * p); if (b > 1) softDraw(ctx, bufB, b); else ctx.drawImage(bufB, 0, 0); ctx.restore(); }
         else ctx.drawImage(bufB, 0, 0);
       }
-      function frame() {
-        const t = (performance.now() - t0) / 1000;
+      function renderAt(t) {
         let i = 0; while (i < scenes.length - 1 && t >= scenes[i + 1].start) i++;
         const local = t - scenes[i].start;
         if (S.trans && i > 0 && local < TRL) {
@@ -2940,8 +3002,63 @@ window.NOVA.config = {
         } else drawScene(ctx, i, local, t);
         if (S.cam === "ramp" && i > 0 && local < 0.35) { ctx.fillStyle = "rgba(255,255,255," + (0.5 * Math.exp(-local * 12)).toFixed(3) + ")"; ctx.fillRect(0, 0, W, H); }
         lastI = i;
+      }
+      function frame() {
+        const t = (performance.now() - t0) / 1000;
+        renderAt(t);
         if (t < total) requestAnimationFrame(frame); else setTimeout(() => rec.stop(), 150);
       }
+      // ---- frame-by-frame (smooth on any phone): every frame drawn, encoded to MP4 at exactly 30 fps ----
+      const sup = !noMp4 && !N.realtimeVideo ? await offlineSupport() : null;
+      if (sup) {
+        try {
+          const FPS = 30, NF = Math.ceil(total * FPS), prog = (p) => { if (N.onVideoProgress) N.onVideoProgress(Math.round(p * 100)); };
+          // sound: render the whole soundtrack first (music, sfx, narrator)
+          let abuf = null;
+          if (sup.acodec) {
+            const oac = new OfflineAudioContext(2, Math.ceil((total + 0.3) * 48000), 48000);
+            try { scheduleSound(oac, oac.destination, scenes, total, narr ? Object.assign({}, S, { duck: true }) : S); } catch (e) {}
+            if (narr) { const vg = oac.createGain(); vg.gain.value = 1.15; vg.connect(oac.destination); scenes.forEach((x, k) => { if (!narr[k]) return; const src = oac.createBufferSource(); src.buffer = narr[k]; src.connect(vg); src.start(0.05 + x.start + 0.25); }); }
+            abuf = await oac.startRendering();
+          }
+          // video
+          const vs = []; let avcC = null, encErr = null;
+          const ve = new VideoEncoder({ output: (chunk, meta) => { const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d); vs.push({ data: d, key: chunk.type === "key" }); if (meta && meta.decoderConfig && meta.decoderConfig.description && !avcC) avcC = new Uint8Array(meta.decoderConfig.description instanceof ArrayBuffer ? meta.decoderConfig.description : meta.decoderConfig.description.buffer.slice(meta.decoderConfig.description.byteOffset, meta.decoderConfig.description.byteOffset + meta.decoderConfig.description.byteLength)); }, error: (e) => { encErr = e; } });
+          ve.configure({ codec: sup.vcodec, width: W, height: H, bitrate: 5e6, framerate: FPS, avc: { format: "avc" } });
+          for (let f = 0; f < NF; f++) {
+            if (encErr) throw encErr;
+            renderAt(f / FPS);
+            const vf = new VideoFrame(cv, { timestamp: Math.round(f * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+            ve.encode(vf, { keyFrame: f % 60 === 0 }); vf.close();
+            while (ve.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 4));
+            if (f % 6 === 0) { prog(0.05 + 0.85 * f / NF); await new Promise((r) => setTimeout(r, 0)); }
+          }
+          await ve.flush(); ve.close();
+          if (encErr || !avcC || !vs.length) throw encErr || new Error("no video data");
+          // audio encode
+          let A = null;
+          if (abuf && sup.acodec) {
+            const as = []; let asc = null, aErr = null;
+            const ae = new AudioEncoder({ output: (chunk, meta) => { const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d); as.push({ data: d, dur: Math.max(1, Math.round((chunk.duration || (sup.acodec[1] === "aac" ? 21333 : 20000)) * 48000 / 1e6)) }); if (meta && meta.decoderConfig && meta.decoderConfig.description && !asc) { const dd = meta.decoderConfig.description; asc = new Uint8Array(dd instanceof ArrayBuffer ? dd : dd.buffer.slice(dd.byteOffset, dd.byteOffset + dd.byteLength)); } }, error: (e) => { aErr = e; } });
+            ae.configure({ codec: sup.acodec[0], sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
+            const L = abuf.getChannelData(0), R = abuf.numberOfChannels > 1 ? abuf.getChannelData(1) : L, CH = 4800;
+            for (let o = 0; o < abuf.length; o += CH) { const n = Math.min(CH, abuf.length - o), pl = new Float32Array(n * 2); pl.set(L.subarray(o, o + n), 0); pl.set(R.subarray(o, o + n), n);
+              const ad = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(o * 1e6 / 48000), data: pl }); ae.encode(ad); ad.close(); }
+            await ae.flush(); ae.close();
+            if (sup.acodec[1] === "aac" && !asc) asc = new Uint8Array([0x11, 0x90]); // AAC-LC 48 kHz stereo
+            if (!aErr && as.length) A = { codec: sup.acodec[1], asc, rate: 48000, ch: 2, samples: as };
+          }
+          prog(0.97);
+          const blob = buildMp4({ w: W, h: H, avcC, fps: FPS, samples: vs }, A);
+          const furl = URL.createObjectURL(blob);
+          if (await looksBlack(furl)) { URL.revokeObjectURL(furl); throw new Error("this phone can't play the built MP4"); } // safety: fall back to live recording
+          try { cv.remove(); } catch (e) {}
+          prog(1);
+          resolve({ url: furl, ext: "mp4", size: blob.size, style, narrated: !!(narr && narr.some(Boolean)), note: narrNote, smooth: true });
+          return;
+        } catch (e) { console.warn("NOVA: frame-by-frame video failed, recording live instead", e); }
+      }
+      t0 = performance.now();
       rec.start(250);
       if (dest) { try { scheduleSound(ac, dest, scenes, total, narr ? Object.assign({}, S, { duck: true }) : S); } catch (e) {} }
       if (dest && narr) {
@@ -4665,7 +4782,7 @@ window.NOVA.config = {
         }
         const st = genState.get(key) || { status: "idle" };
         if (kind === "video") {
-          if (st.status === "idle" && N.makeVideo) { genState.set(key, { status: "busy" }); N.makeVideo(src).then((r) => { genState.set(key, Object.assign({ status: "done" }, r)); hydrateGen(); }, (er) => { genState.set(key, { status: "error", err: er.message }); hydrateGen(); }); }
+          if (st.status === "idle" && N.makeVideo) { genState.set(key, { status: "busy" }); N._vprog = 0; N.onVideoProgress = (p) => { N._vprog = p; document.querySelectorAll(".vprog").forEach((el) => { el.textContent = p + "%"; }); }; N.makeVideo(src).then((r) => { genState.set(key, Object.assign({ status: "done" }, r)); hydrateGen(); }, (er) => { genState.set(key, { status: "error", err: er.message }); hydrateGen(); }); }
           const now = genState.get(key);
           if (now.status === "busy") box.innerHTML = '<span class="gen-wait"><span class="spin"></span>Recording your video…</span>';
           else if (now.status === "error") box.innerHTML = '<p class="gen-note bad">' + esc(now.err) + "</p>";
@@ -4686,7 +4803,7 @@ window.NOVA.config = {
           return;
         }
         if (st.status !== "done") { box.innerHTML = '<p class="gen-note">NOVA AI can\'t make that yet. Ask for a video, voiceover, picture or file instead.</p>'; return; }
-        if (st.status === "busy") box.innerHTML = '<span class="gen-wait"><span class="spin"></span>' + (kind === "video" ? "Creating your video… this can take a few minutes." : kind === "voice" ? "Recording…" : "Creating…") + "</span>";
+        if (st.status === "busy") box.innerHTML = '<span class="gen-wait"><span class="spin"></span>' + (kind === "video" ? 'Creating your video… <b class="vprog">' + (N._vprog ? N._vprog + "%" : "") + "</b>" : kind === "voice" ? "Recording…" : "Creating…") + "</span>";
         else if (st.status === "done") {
           const media = kind === "image" ? '<img src="' + esc(st.url) + '" alt="AI image">' : kind === "voice" ? '<audio src="' + esc(st.url) + '" controls></audio>' : '<video src="' + esc(st.url) + '" controls playsinline></video>';
           box.innerHTML = '<div class="gen-media">' + media + '</div><div class="gen-acts"><button type="button" class="tb-btn" data-act="gendl" data-k="' + esc(key) + '">⬇ Download</button></div>';
