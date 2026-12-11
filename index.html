@@ -957,6 +957,13 @@ dialog fieldset { min-width: 0; max-width: 100%; }
 #settingsDlg .dlg-actions .hint{opacity:.6;font-size:13px}
 #settingsDlg{max-height:calc(100dvh - 170px);margin:auto}
 
+/* v57: + menu (camera / photos / files) */
+.cbar{position:relative}
+.attach-menu{position:absolute;left:0;bottom:calc(100% + 10px);z-index:40;min-width:190px;background:var(--panel,#120f1a);border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:6px;box-shadow:0 12px 40px rgba(0,0,0,.5);display:flex;flex-direction:column}
+.attach-menu[hidden]{display:none}
+.attach-menu button{display:flex;align-items:center;gap:10px;background:none;border:0;color:inherit;font:inherit;font-size:15px;text-align:left;padding:12px 12px;border-radius:10px;cursor:pointer}
+.attach-menu button:hover,.attach-menu button:focus-visible{background:rgba(255,255,255,.07)}
+
 </style>
 </head>
 <body>
@@ -1022,6 +1029,13 @@ dialog fieldset { min-width: 0; max-width: 100%; }
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
               </button>
               <input type="file" id="attachInput" multiple hidden>
+              <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
+              <input type="file" id="picInput" accept="image/*" multiple hidden>
+              <div class="attach-menu" id="attachMenu" hidden role="menu">
+                <button type="button" role="menuitem" data-pick="cam"><span aria-hidden="true">📷</span> Take photo</button>
+                <button type="button" role="menuitem" data-pick="pic"><span aria-hidden="true">🖼️</span> Photos</button>
+                <button type="button" role="menuitem" data-pick="file"><span aria-hidden="true">📎</span> Files</button>
+              </div>
               <label class="eng">
                 <select id="engineSel" aria-label="AI model" data-dot="engDot">
                   <option value="novafree" data-short="NOVA AI" data-desc="Built in. No sign-in, no account, free.">NOVA AI</option>
@@ -1850,7 +1864,8 @@ window.NOVA.config = {
       s += "\n<<<FILE CONTENT\n" + t + "\nFILE CONTENT>>>";
     }
     if (mem.transcript) s += "\nTranscript of its audio:\n" + mem.transcript.slice(0, budget);
-    if (rec.kind === "image") s += sawImages ? "\n(The image is attached for you to look at.)" : "\n(You can't see images with this model; ask the user to describe it if needed.)";
+    if (rec.kind === "image" && mem.ocr) s += "\nText read from this photo automatically (may have small mistakes, fix obvious ones):\n<<<PHOTO TEXT\n" + mem.ocr.slice(0, budget) + "\nPHOTO TEXT>>>";
+    if (rec.kind === "image") s += sawImages ? "\n(The image is attached for you to look at.)" : mem.ocr ? "\n(You can't see the picture itself, only the text read from it above. Work from that text; if a drawing or diagram matters, ask the user to describe it.)" : "\n(You can't see images with this model; ask the user to describe it if needed.)";
     if (rec.kind === "video") s += sawImages ? "\n(Three still frames from the start, middle and end are attached.)" : "";
     if ((rec.kind === "audio" || rec.kind === "video") && !mem.transcript) s += "\n(You can't hear this file directly. Use its details, and ask the user if you need what's said in it.)";
     if (rec.kind === "other") s += "\n(This file type can't be opened as text. Only its name, type and size are known.)";
@@ -3767,6 +3782,61 @@ window.NOVA.config = {
   });
   N.ladderPreview = async () => { const out = []; for (const p of PROVIDERS) { const key = providerKey(p); if (!key) { out.push({ p: p.name, ok: false }); continue; } const ms = await providerModels(p, key); out.push({ p: p.name, ok: true, models: ms.map((m) => prettyModel(m.id)) }); } return out; };
 
+  /* ---------- photos: free models that can see, then OCR as the backup ---------- */
+  const VISION_RE = /(vl\b|-vl-|vision|mistral-small-3\.[1-9]|gemma-3|llama-4|pixtral|qwen2\.5-vl|qwen3-vl|omni|gpt-4o|gpt-4\.1)/i;
+  async function photoUrls(recs) {
+    const out = [];
+    for (const b of N.files.images(recs, 3)) { try { out.push("data:" + (b.type || "image/jpeg") + ";base64," + await N.files.blobToBase64(b)); } catch (e) {} }
+    return out;
+  }
+  async function* visionTry(msgs, recs, signal, status, opts) {
+    const urls = await photoUrls(recs); if (!urls.length) return;
+    const sys = { role: "system", content: (opts.system || N.settings().system) + "\\n\\nThe user attached photo(s). Look at them carefully: read any text, numbers, handwriting and diagrams exactly, then answer what they asked about them." };
+    const hist = msgs.slice(0, -1).slice(-6).map((m) => ({ role: m.role, content: textFor(m).slice(0, 4000) }));
+    const last = msgs[msgs.length - 1];
+    const userContent = [{ type: "text", text: (last.content || "What's in this photo? If it's homework, help me with it.") }].concat(urls.map((u) => ({ type: "image_url", image_url: { url: u } })));
+    const messages = [sys].concat(hist, [{ role: "user", content: userContent }]);
+    const busy = N.store.get("ladderBusy", {});
+    const tries = [];
+    // OVH (no key): pick its vision models from the live list
+    try {
+      const r = await withTimeout(fetch("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models", { signal }), 8000);
+      if (r.ok) { const j = await r.json(); (j.data || []).map((m) => m.id).filter((id) => VISION_RE.test(id) && !/embed|guard/i.test(id)).sort((a, b) => (/72b|qwen/i.test(b) ? 1 : 0) - (/72b|qwen/i.test(a) ? 1 : 0)).forEach((id) => tries.push(["https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", id, {}])); }
+    } catch (e) { if (e && e.name === "AbortError") throw e; }
+    tries.push(["https://text.pollinations.ai/openai", "openai", { referrer: "nova-ai" }]);
+    for (const [url, model, extra] of tries) {
+      const tag = "vision|" + model; if ((busy[tag] || 0) > Date.now()) continue;
+      status("NOVA AI is looking at your photo…");
+      let r;
+      try { r = await withTimeout(fetch(url, { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ model, stream: true, messages, max_tokens: 4000 }, extra)) }), 45000); }
+      catch (e) { if (e && e.name === "AbortError") throw e; continue; }
+      if (!r.ok) { busy[tag] = Date.now() + (r.status === 429 ? 60000 : 10 * 60000); N.store.set("ladderBusy", busy); continue; }
+      let got = false;
+      if ((r.headers.get("content-type") || "").indexOf("event-stream") >= 0) {
+        for await (const j of sseJson(r)) { const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if (d) { got = true; yield d; } }
+      } else {
+        const raw = await r.text(); let t = raw; try { const j = JSON.parse(raw); t = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || ""; } catch (e) {}
+        if (t && t.trim() && !/^\s*[{<]/.test(t)) { got = true; yield t; }
+      }
+      if (got) { N.lastModel = model + " (vision)"; return; }
+    }
+  }
+  let tessP = null;
+  function loadTesseract() {
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
+    if (!tessP) tessP = new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"; sc.onload = () => ok(window.Tesseract); sc.onerror = () => { tessP = null; no(new Error("OCR unavailable")); }; document.head.appendChild(sc); });
+    return tessP;
+  }
+  async function ocrPhotos(recs, signal) {
+    let T; try { T = await withTimeout(loadTesseract(), 20000); } catch (e) { return; }
+    for (const r of recs.slice(0, 3)) {
+      const mem = N.files.get(r.id); if (!mem || mem.ocr != null) continue;
+      try { const res = await withTimeout(T.recognize(mem.send || mem.file, "eng"), 60000); mem.ocr = ((res && res.data && res.data.text) || "").trim().slice(0, 8000); } catch (e) { mem.ocr = ""; }
+      if (signal && signal.aborted) return;
+    }
+  }
+  N.ocrPhotos = ocrPhotos;
+
   async function* novaFreeEngine(msgs, signal, status, opts) {
     opts = opts || {};
     if (inClaudeApp) {
@@ -3775,6 +3845,16 @@ window.NOVA.config = {
       throw new Error("NOVA isn't connected inside the Claude app yet. Close and reopen NOVA, then tap Allow.");
     }
     status("NOVA AI is thinking…");
+    // photos: let a free model that can SEE look at them; if none is free, read the text in the photo (OCR)
+    const lastU = msgs[msgs.length - 1], picRecs = (lastU && lastU.role === "user" && lastU.files || []).filter((r) => r.kind === "image");
+    if (picRecs.length && N.files) {
+      let seen = false;
+      try { for await (const piece of visionTry(msgs, picRecs, signal, status, opts)) { seen = true; yield piece; } } catch (e) { if (e && e.name === "AbortError") throw e; }
+      if (seen) return;
+      status("Reading the text in your photo…");
+      await ocrPhotos(picRecs, signal);
+      status("NOVA AI is thinking…");
+    }
     const full = [{ role: "system", content: opts.system || N.settings().system }].concat(msgs.map((m) => ({ role: m.role, content: textFor(m) })));
     const messages = compactMsgs(full, 28000);
     // ===== The free model ladder: strongest free model first; when one runs out for the day (or is busy),
@@ -4690,8 +4770,11 @@ window.NOVA.config = {
       N.files.add(f).then((rec) => { slot.rec = rec; slot.loading = false; renderAttached(); }, () => { attached = attached.filter((x) => x !== slot); renderAttached(); N.toast("Couldn't read " + f.name); });
     }
   }
-  $("#attachBtn").addEventListener("click", () => $("#attachInput").click());
-  $("#attachInput").addEventListener("change", (e) => { attachFiles(e.target.files); e.target.value = ""; });
+  const attMenu = $("#attachMenu");
+  $("#attachBtn").addEventListener("click", (e) => { e.stopPropagation(); attMenu.hidden = !attMenu.hidden; });
+  attMenu.addEventListener("click", (e) => { const b = e.target.closest("[data-pick]"); if (!b) return; attMenu.hidden = true; $(b.dataset.pick === "cam" ? "#camInput" : b.dataset.pick === "pic" ? "#picInput" : "#attachInput").click(); });
+  document.addEventListener("click", (e) => { if (!attMenu.hidden && !attMenu.contains(e.target)) attMenu.hidden = true; });
+  ["#attachInput", "#camInput", "#picInput"].forEach((id) => $(id).addEventListener("change", (e) => { attachFiles(e.target.files); e.target.value = ""; }));
   $("#attRow").addEventListener("click", (e) => { const x = e.target.closest(".ac-x"); if (x) { attached.splice(+x.dataset.ai, 1); renderAttached(); } });
   promptEl.addEventListener("paste", (e) => { const fl = e.clipboardData && e.clipboardData.files; if (fl && fl.length) { e.preventDefault(); attachFiles(fl); } });
   const chatView = $("#view-chat");
